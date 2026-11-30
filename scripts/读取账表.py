@@ -622,13 +622,13 @@ def 表头期间(top_text):
         match = re.search(pattern, top_text)
         if match:
             a,b,c,d = match.groups()
-            if 1 <= int(b) <= 12 and 1 <= int(d) <= 12:
+            if 1 <= int(b) <= 99 and 1 <= int(d) <= 99:
                 period = f'{a}-{int(b):02d}~{c or a}-{int(d):02d}'
                 if period[:7] > period[8:]:
                     raise 输入错误('报表起止月份顺序有误。')
                 return period
     match = re.search(r'(?:会计期间|报告期间|账表期间|查询期间|起止月份)\s*[:：]?\s*((?:19|20)\d{2})(?:年|[-/])(\d{1,2})(?:月|\b)(?!\s*(?:至|到|[~～]))',top_text)
-    if match and 1 <= int(match[2]) <= 12:
+    if match and 1 <= int(match[2]) <= 99:
         month = f'{match[1]}-{int(match[2]):02d}'
         return f'{month}~{month}'
     return ''

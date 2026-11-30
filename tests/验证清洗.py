@@ -104,8 +104,8 @@ class 清洗行为(unittest.TestCase):
         balance = self.load_rows(result, '余额表')
         self.assertEqual(len(journal), 5)
         self.assertEqual(journal[0], ('日期','凭证类型','凭证号','摘要','科目编码','科目名称','借方金额','贷方金额',
-                                      '辅助核算编码','辅助核算名称','一级编码','一级科目'))
-        self.assertEqual(journal[3][-2:], ('1002','银行存款'))
+                                      '辅助核算编码','辅助核算名称','一级编码','一级科目','期间'))
+        self.assertEqual(journal[3][-3:-1], ('1002','银行存款'))
         self.assertEqual([r[8:10] for r in journal[1:3]], [('S03','示例银行城东支行')]*2)
         self.assertEqual(journal[1][2], '000001')
         self.assertEqual(journal[3][6:10], (-10,0,'00005','示例银行城东支行00001234'))
@@ -117,6 +117,21 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual(balance[1][4:], (60,None,-10,0,50,None,None))
         self.assertEqual(balance[2][2:4], ('S03','示例银行城东支行'))
         self.assertTrue(list(result.glob('*_清洗核对.xlsx')))
+
+    def test_期间列写出(self):
+        result = self.run_skill()
+        journal = self.load_rows(result, '序时账')
+        self.assertEqual(journal[0][-1], '期间')
+        self.assertEqual(journal[3][-1], '2025-01')
+        balance = self.load_rows(result, '余额表')
+        self.assertEqual(len(balance[0]), 11)
+
+    def test_表头期间支持调整期(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        from 读取账表 import 表头期间
+        title = '核算组织：某公司（合并）; 开始期间：2025年1期;  结束期间：2025年13期(调整);  科目表：新准则'
+        self.assertEqual(表头期间(title), '2025-01~2025-13')
+        self.assertEqual(表头期间('2025年01月至12月'), '2025-01~2025-12')
 
     def test_重复本位币列报位置(self):
         self.make_journal(duplicate=True)

@@ -26,7 +26,7 @@ from 接入鼎信诺 import 辅助表, 核对列, 应用辅助, 标记上级, �
 ROOT = Path(__file__).resolve().parents[1]
 表名 = {'序时账':'序时账', '余额表':'科目余额表'}
 表头 = {
-    '序时账': ['日期','凭证类型','凭证号','摘要','科目编码','科目名称','借方金额','贷方金额','辅助核算编码','辅助核算名称','一级编码','一级科目'],
+    '序时账': ['日期','凭证类型','凭证号','摘要','科目编码','科目名称','借方金额','贷方金额','辅助核算编码','辅助核算名称','一级编码','一级科目','期间'],
     '余额表': ['科目编码','科目名称','辅助核算编码','辅助核算名称',
              '期初余额(借方)','期初余额(贷方)','累计发生额(借方)','累计发生额(贷方)','期末余额(借方)','期末余额(贷方)','科目级次'],
 }
@@ -665,7 +665,7 @@ def 准备输出(books, rules, names, choose, roots):
                 if not first_name:
                     warnings.append((kind,str(row.位置),code,'源表未提供可确认的一级科目名称'))
                 data.append((row.日期,row.类型 or None,row.凭证,row.摘要 or None,code,row.名称.get(4) or names[code],*row.金额,
-                             aux or None,aux_name or None,first_code or None,first_name or None))
+                             aux or None,aux_name or None,first_code or None,first_name or None,row.期间 or None))
                 output_row = len(data)+1
             elif row.行类型:
                 o,d,c,e = row.金额
@@ -910,7 +910,7 @@ def 写结果(args, books, supplements, rules, names, prepared):
             reserved.add(candidate.casefold())
             (stage/candidate).mkdir()
         for kind,data in results.items():
-            widths = [14,14,20,48,16,35,17,17,22,37,17,25] if kind == '序时账' else [16,43,22,40,18,18,19,19,18,18,23]
+            widths = [14,14,20,48,16,35,17,17,22,37,17,25,22] if kind == '序时账' else [16,43,22,40,18,18,19,19,18,18,23]
             source = next(book for book in books if book.类别==kind)
             groups = {r.编码[0]:[] for r in source.行}
             order = {code:{} for code in groups}
