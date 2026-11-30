@@ -247,6 +247,34 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual(rows[1][8:10],('B01','示例银行城东支行'))
         self.assertEqual(rows[2][8:10],(None,'贷款银行待核'))
 
+    def test_多公司同表按公司拆分输出(self):
+        book = Workbook()
+        sheet = book.active
+        sheet.append(('科目编码','科目名称','借方','贷方','期初余额','期末余额','公司编码','公司名称'))
+        for code,name,debit in (('001','甲公司',10),('002','乙公司',20)):
+            sheet.append(('1001010101','库存现金-人民币',debit,0,0,debit,code,name))
+        book.save(self.balance)
+        book = Workbook()
+        sheet = book.active
+        sheet.append(('日期','凭证号','科目编码','科目名称','借方','贷方','公司编码','公司名称'))
+        for code,name,debit in (('001','甲公司',10),('002','乙公司',20)):
+            sheet.append(('2025/01/02','0001','1001010101','库存现金-人民币',debit,0,code,name))
+        book.save(self.journal)
+        result = self.run_skill()
+        journal_a = self.load_rows(result/'001 甲公司'/'序时账-借贷两列.xlsx','序时账')
+        journal_b = self.load_rows(result/'002 乙公司'/'序时账-借贷两列.xlsx','序时账')
+        self.assertEqual([r[6] for r in journal_a[1:]],[10])
+        self.assertEqual([r[6] for r in journal_b[1:]],[20])
+        self.assertEqual(len(journal_a),2)
+        self.assertEqual(len(journal_b),2)
+        balance_a = self.load_rows(result/'001 甲公司'/'余额表-借贷两列.xlsx','余额表')
+        balance_b = self.load_rows(result/'002 乙公司'/'余额表-借贷两列.xlsx','余额表')
+        self.assertEqual([balance_a[1][8],balance_b[1][8]],[10,20])
+        self.assertEqual(len(balance_a),2)
+        trace = self.load_rows(result/'清洗核对.xlsx','余额表来源')
+        self.assertEqual(sorted(r[-1] for r in trace[1:]),[2,2])
+        self.assertTrue((result/'清洗核对.xlsx').is_file())
+
     def make_ding(self, empty_balance=False, partial_balance=False, dated=False):
         journal = ['记账时间','凭证编号','凭证种类','编号','业务说明','科目编号','科目名称','借方发生额','贷方发生额']
         balance = ['科目编号','科目名称','借贷方向','是否明细科目','科目级次','账面期初数','账面借方发生额','账面贷方发生额','账面期末数']

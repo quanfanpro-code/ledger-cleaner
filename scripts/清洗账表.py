@@ -667,7 +667,7 @@ def _write_book(path, sheets, precision):
                 sheet.autofilter(0,0,len(rows),len(columns)-1)
 
 
-def _verify_output(path, kind, expected, precision, source):
+def _verify_output(path, kind, expected, precision, source, company=None):
     from datetime import datetime
     book = load_workbook(path,read_only=True,data_only=True)
     try:
@@ -677,7 +677,9 @@ def _verify_output(path, kind, expected, precision, source):
         # 从原科目取数，用导入方看的辅助栏识别成品科目，独立于写表时生成的行。
         accounts = None
         if kind=='余额表' and any(row.行类型=='科目汇总' for row in source.行):
-            accounts = iter((r.编码[3],r.科目级次,r.金额) for r in source.行 if r.行类型=='科目汇总' and any(r.金额))
+            accounts = iter((r.编码[3],r.科目级次,r.金额) for r in source.行
+                            if r.行类型=='科目汇总' and any(r.金额)
+                            and (company is None or r.编码[0]==company))
         count = 0
         for index,(got,wanted) in enumerate(zip(iterator,expected,strict=True),2):
             actual = list(got)
@@ -702,6 +704,17 @@ def _verify_output(path, kind, expected, precision, source):
         book.close()
 
 
+def 行所属公司(trace):
+    """按来源记录还原每个结果行所属的公司标识。"""
+    return {item[-1]:item[4] for item in trace if item[-1]}
+
+
+def 安全目录(标识,名称):
+    text = f'{标识} {名称}'.strip() if 名称 and 规范(名称) != 规范(标识) else 标识
+    text = re.sub(r'[\\/:*?"<>|\r\n\t]+','_',text).strip(' .')[:60]
+    return text or '未命名公司'
+
+
 def 写结果(args, books, supplements, rules, names, prepared):
     results,traces,checks,warnings,differences,auxiliary,bank_links,_ = prepared
     output_dir = (args.输出目录 or Path.cwd()).resolve()
@@ -710,11 +723,51 @@ def 写结果(args, books, supplements, rules, names, prepared):
     final = output_dir / stage.name.replace('.处理中-','账表清洗-',1)
     precision = args.金额小数位
     try:
+        belongs = {kind:行所属公司(trace) for kind,trace in traces.items()}
+        for kind,data in results.items():
+            if any(number not in belongs[kind] for number in range(2,len(data)+2)):
+                raise 输入错误(f'{kind} 有结果行找不到来源公司，停止交付。')
+        company_names = {}
+        for book in books:
+            for row in book.行:
+                if row.名称.get(1):
+                    company_names.setdefault(row.编码[0],row.名称[1])
+        companies = list(dict.fromkeys(c for mapping in belongs.values() for c in mapping.values()))
+        split = len(companies) > 1
+        folders,counts = {},defaultdict(dict)
+        for code in companies:
+            base,candidate,index = 安全目录(code,company_names.get(code)),None,2
+            candidate = base
+            while candidate in folders.values():
+                candidate,index = f'{base} ({index})',index+1
+            folders[code] = candidate
         for kind,data in results.items():
             widths = [14,14,20,48,16,35,17,17,22,37,17,25] if kind == '序时账' else [16,43,22,40,18,18,19,19,18,18,23]
-            _write_book(stage/表名[kind],[(kind,表头[kind],data,金额列[kind],widths)],precision)
             source = next(book for book in books if book.类别==kind)
-            _verify_output(stage/表名[kind],kind,data,precision,source)
+            if not split:
+                _write_book(stage/表名[kind],[(kind,表头[kind],data,金额列[kind],widths)],precision)
+                _verify_output(stage/表名[kind],kind,data,precision,source)
+                continue
+            groups = defaultdict(list)
+            for number,row in enumerate(data,2):
+                groups[belongs[kind][number]].append(row)
+            order = {code:{} for code in groups}
+            for number in range(2,len(data)+2):
+                code = belongs[kind][number]
+                order[code][number] = len(order[code])+2
+            for code,rows in groups.items():
+                folder = stage/folders[code]
+                folder.mkdir(exist_ok=True)
+                _write_book(folder/表名[kind],[(kind,表头[kind],rows,金额列[kind],widths)],precision)
+                _verify_output(folder/表名[kind],kind,rows,precision,source,code)
+                counts[code][kind] = len(rows)
+            # 结果表行号跟着分户文件重新编号，核对表仍指得回原表。
+            traces[kind] = [(*item[:-1],order[item[4]][item[-1]]) if item[-1] else item for item in traces[kind]]
+        if split:
+            print(f'按公司拆分为 {len(companies)} 个目录：')
+            for code in companies:
+                detail = '、'.join(f'{kind} {counts[code][kind]} 行' for kind in 表名 if kind in counts[code])
+                print(f'  {folders[code]}：{detail}')
         sources = [*books,*supplements.values()]
         overview = [(b.类别,b.文件,b.页,b.表头,b.期间 or '未识别',
                      b.源行数 if b.源行数 is not None else len(b.行),
