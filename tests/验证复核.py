@@ -45,8 +45,9 @@ class 复核(unittest.TestCase):
             return Path(result.stdout.split('成果目录：')[-1].strip())
 
     def 读(self, out, tab):
-        file = tab+'-借贷两列.xlsx' if tab in ('序时账','余额表') else '清洗核对.xlsx'
-        wb = load_workbook(out/file,read_only=True,data_only=True)
+        label = {'序时账':'序时账','余额表':'科目余额表'}.get(tab,'清洗核对')
+        file, = out.glob(f'*_{label}.xlsx')
+        wb = load_workbook(file,read_only=True,data_only=True)
         try:
             return list(wb[tab].values)[1:]
         finally:

@@ -12,8 +12,8 @@ from openpyxl.utils.datetime import WINDOWS_EPOCH
 from openpyxl.utils.cell import get_column_letter
 
 from 读取账表 import (
-    位置, 展开表头, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头公司, 表头期间, 解析科目级次,
-    行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 匹配表头, 分列数据, 余额方向, 核实分录日期,
+    位置, 展开表头, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头单位, 表头年度, 表头期间, 解析科目级次,
+    行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 匹配表头, 分列数据, 余额方向, 核实分录日期, 累计标签, 核实累计列,
 )
 
 
@@ -53,6 +53,7 @@ for key in ('日期','凭证号','凭证类型','行号','摘要','借方','贷�
     名称映射.setdefault(key,set()).update(字段[key])
 名称映射['公司'] = (名称映射['公司'] | 字段['公司']) - 字段['公司编码']
 名称映射['公司编码'] = 字段['公司编码']
+名称映射['期间'] = 字段['期间'] - 名称映射['月']
 名称映射['级次'].update(字段['科目级次'])
 源标记 = {'记账时间','凭证种类','业务说明','是否明细科目','科目级次','辅助核算信息'}
 源标记.update(名称映射['辅助维度'])
@@ -208,9 +209,15 @@ def 定位专用表头(grid, loc, aliases, assigned):
             kind = '核算项目余额表' if has_aux else '余额表'
             if '账面借方' in fields and '账面贷方' in fields:
                 found['借方'], found['贷方'] = found['账面借方'], found['账面贷方']
+            for side in ('借方','贷方'):
+                annual = [(8,col) for col,value in enumerate(bottom)
+                          if any(term in 规范((str(grid[end-2][col] or '') if end>1 else '')+str(value or '')) for term in 累计标签)
+                          and 规范(value) in 字段[side] and 币种表头(grid,end,col)!='原币']
+                if annual:
+                    found[side] = annual
             if not {'借方','贷方'} <= found.keys():
                 continue
-            used = found.keys() - {'账面借方','账面贷方','日期','凭证号','摘要','凭证类型','行号','年','月'}
+            used = found.keys() - {'账面借方','账面贷方','日期','凭证号','摘要','凭证类型','行号','月'}
         else:
             continue
         score = len(used)
@@ -296,10 +303,13 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
     prefix = f'{path.name} / {title}'
     tops = ' '.join(文本(v) for row in raw[:end] for v in row)
     grid = 展开表头(raw[:end],merges)
+    if not is_journal:
+        核实累计列(grid,columns,prefix)
     amount_headers = ' '.join(文本(row[col]) for row in grid for key,col in columns.items() if key in 金额字段)
     if re.search(r'单位\s*[:：]?\s*(?:人民币\s*)?[万千百]元', tops) or re.search(r'[万千百]元', amount_headers):
         raise 输入错误(f'{prefix} 的金额单位不是元，请确认换算口径。')
-    company = 表头公司(raw[:end])
+    header_code,full_name = 表头单位(raw[:end])
+    company = header_code or full_name
     period = 表头期间(tops)
     result, warnings, totals = [], [], []
     slots = ['借方','贷方'] if is_journal else ['期初','借方','贷方','期末']
@@ -370,6 +380,7 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
         company_id = company_cell or company
         parts,names,lender,contract,conflict = 分列数据(value,identifier,columns,company_id or '本批账套',pos)
         row = 行(pos,parts,names,signed,分列=True,贷款行=lender,合同=contract,往来冲突=conflict,银行账号=identifier('银行账号'))
+        row.名称作标识 = not 有值(identifier('公司编码')) and bool(names.get(1) or (full_name and not header_code))
         row.一级编码 = identifier('一级编码')
         row.一级科目 = 文本(value('一级科目'))
         row.币种 = 文本(value('币种'))
@@ -419,6 +430,7 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
             if row.科目级次 == 1 or (row.科目级次 is None and re.fullmatch(r'\d{4}',code)):
                 row.一级编码, row.一级科目 = code, name
             row.行类型 = '辅助明细' if row.辅助记录 else '科目汇总'
+            row.期间 = 文本(value('期间')) or identifier('年')
             row.年份 = period[:4] if period and period[:4] == period[8:12] else ''
         result.append(row)
     if not result and not is_aux:
@@ -426,7 +438,9 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
     if is_journal:
         核实分录日期(result,period)
     method = f'鼎信诺{kind}'
-    return 表(kind,path.name,title,end,columns,result,totals,period,warnings,method,[],len(result))
+    book = 表(kind,path.name,title,end,columns,result,totals,period,warnings,method,[],len(result),标注年度=表头年度(tops))
+    book.补公司全称(header_code,full_name)
+    return book
 
 
 def 汇总(rows, size):
