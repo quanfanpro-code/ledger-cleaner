@@ -13,7 +13,7 @@ from openpyxl.utils.cell import get_column_letter
 
 from 读取账表 import (
     位置, 展开表头, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头单位, 表头年度, 表头期间, 解析科目级次,
-    行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 匹配表头, 分列数据, 余额方向, 核实分录日期, 累计标签, 核实累计列,
+    行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 匹配表头, 分列数据, 余额方向, 核实分录日期, 会计年月, 累计标签, 核实累计列,
 )
 
 
@@ -374,9 +374,12 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
         if not 有值(name):
             raise 输入错误(f'{pos} 的科目 {code} 缺少名称。')
         signed = tuple(金额(value(k),pos,columns[k],precision) for k in slots)
-        company_cell = identifier('公司编码') or identifier('公司')
-        if company and company_cell and 规范(company) != 规范(company_cell):
-            raise 输入错误(f'{pos} 的公司标识和表头不一致。')
+        row_code,row_name = identifier('公司编码'),identifier('公司')
+        company_cell = row_code or row_name
+        if company and company_cell:
+            direct = [(a,b) for a,b in ((header_code,row_code),(full_name,row_name)) if a and b]
+            if any(a != b for a,b in (direct or [(company,company_cell)])):
+                raise 输入错误(f'{pos} 的公司标识和表头不一致。')
         company_id = company_cell or company
         parts,names,lender,contract,conflict = 分列数据(value,identifier,columns,company_id or '本批账套',pos)
         row = 行(pos,parts,names,signed,分列=True,贷款行=lender,合同=contract,往来冲突=conflict,银行账号=identifier('银行账号'))
@@ -411,14 +414,15 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
             row.凭证 = identifier('凭证号')
             row.行号 = identifier('行号')
             row.摘要 = 文本(value('摘要'))
-            row.期间 = row.日期.strftime('%Y-%m')
-            row.年份 = str(row.日期.year)
+            year,month = identifier('年'),identifier('月')
+            row.年份 = year or str(row.日期.year)
+            row.期间 = 文本(value('期间')) or 会计年月(month,row.年份) or row.日期.strftime('%Y-%m')
             if not 有值(row.凭证):
                 raise 输入错误(f'{pos} 的凭证号为空。')
-            for field, expected in [('年',row.日期.year),('月',row.日期.month)]:
-                observed = identifier(field)
+            period_value = 会计年月(row.期间,row.年份) or row.日期.strftime('%Y-%m')
+            for field,observed,expected in [('年',year,int(period_value[:4])),('月',month,int(period_value[5:]))]:
                 if observed and (not observed.isdecimal() or int(observed) != expected):
-                    raise 输入错误(f'{pos} 记账日期和会计{field}不同，请确认所属期间。')
+                    raise 输入错误(f'{pos} 会计{field}与分录期间不同，请确认所属期间。')
         else:
             row.借贷方向,row.金额 = 余额方向(value('方向'),signed,pos)
             leaf = 规范(value('末级'))
@@ -431,7 +435,7 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
                 row.一级编码, row.一级科目 = code, name
             row.行类型 = '辅助明细' if row.辅助记录 else '科目汇总'
             row.期间 = 文本(value('期间')) or identifier('年')
-            row.年份 = period[:4] if period and period[:4] == period[8:12] else ''
+            row.年份 = period[:4] if period and period[:4] == period[8:12] else identifier('年')
         result.append(row)
     if not result and not is_aux:
         raise 输入错误(f'{prefix} 找到表头，但没有可转换的业务明细。')

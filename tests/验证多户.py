@@ -1,4 +1,6 @@
 """按正式入口核验跨表归户、Windows 文件名及集团汇总。"""
+import json
+from hashlib import sha256
 from pathlib import Path
 import subprocess
 import sys
@@ -98,15 +100,22 @@ class 分户(unittest.TestCase):
                             ['科目编码','科目名称','期初余额','借方','贷方','期末余额'],
                             ['1001010101','库存现金-人民币',4,2,1,5]])
         root=self.目录/'账表清洗结果'
-        for suffix in ('','（2）'):
-            p=subprocess.run([sys.executable,str(入口),'--输入',str(b)],cwd=self.目录,
+        newer=self.写('新账.xlsx',[['账套编码：H009'],['编制单位：'+company],['会计年度：2023'],
+                            ['科目编码','科目名称','期初余额','借方','贷方','期末余额'],
+                            ['1001010101','库存现金-人民币',4,5,1,8]])
+        original={}
+        for source,suffix,debit in [(b,'',2),(newer,'（2）',5)]:
+            p=subprocess.run([sys.executable,str(入口),'--输入',str(source)],cwd=self.目录,
                              capture_output=True,encoding='utf8')
             self.assertEqual(p.returncode,0,p.stderr)
             result=Path(p.stdout.split('成果目录：')[-1].strip())
             self.assertEqual(result,root/('2023年'+suffix))
             self.assertEqual({f.name for f in result.iterdir()},
                              {f'2023年_{company}_科目余额表.xlsx',f'2023年_{company}_清洗核对.xlsx'})
-        self.assertTrue((root/'2023年'/f'2023年_{company}_科目余额表.xlsx').is_file())
+            self.assertEqual(self.读(result/f'2023年_{company}_科目余额表.xlsx')[0][6],debit)
+            if not suffix:
+                original={f:sha256(f.read_bytes()).digest() for f in result.iterdir()}
+        self.assertEqual(original,{f:sha256(f.read_bytes()).digest() for f in original})
 
     def test_跨年批次核对表和分户文件名(self):
         j=self.写('跨期流水.xlsx',[['公司编码','公司名称','日期','凭证号','科目编码','科目名称','借方','贷方'],
@@ -126,6 +135,68 @@ class 分户(unittest.TestCase):
                                 ['春禾商贸','1001010101','库存现金-人民币','2022-06',10,2,0,12]])
         result=self.跑(b)
         self.assertTrue((result/'2022年_春禾商贸_科目余额表.xlsx').is_file())
+
+    def test_旧版式指定本期时仍取本年累计(self):
+        b=self.写('季度表.xlsx',[
+            ['公司名称','科目编码','科目名称','期初余额','本期借方','本期贷方','本年累计借方金额','本年累计贷方金额','期末余额'],
+            ['桥湾物流','1001010101','库存现金-人民币',20,3,1,13,4,29]])
+        plan=self.目录/'版式.json'
+        columns=dict(zip(['公司','科目编码','科目名称','期初','借方','贷方','期末'],'ABCDEFI'))
+        plan.write_text(json.dumps({b.name:{'工作表':'Sheet','类型':'余额表','表头末行':1,'列':columns}}),encoding='utf8')
+        p=subprocess.run([sys.executable,str(入口),'--输入',str(b),'--版式方案',str(plan)],capture_output=True,encoding='utf8')
+        self.assertEqual(p.returncode,0,p.stderr)
+        result=Path(p.stdout.split('成果目录：')[-1].strip())
+        self.assertEqual(self.读(next(result.glob('*_科目余额表.xlsx')))[0][6:8],(13,4))
+        fields={r[3]:r[4] for r in self.读(next(result.glob('*_清洗核对.xlsx')),'字段定位')}
+        self.assertEqual((fields['借方'],fields['贷方']),('G','H'))
+
+    def test_年度和月份分列时按各户年度归档(self):
+        b=self.写('分列.xlsx',[
+            ['公司名称','科目编码','科目名称','会计年度','会计期间','期初余额','借方','贷方','期末余额'],
+            ['海岚','1001010101','库存现金-人民币',2022,12,1,2,0,3],
+            ['北屿','1001010101','库存现金-人民币',2023,1,5,1,0,6]])
+        result=self.跑(b)
+        self.assertEqual(result.name,'2022-2023年')
+        for year,name in [(2022,'海岚'),(2023,'北屿')]:
+            self.assertTrue((result/name/f'{year}年_{name}_科目余额表.xlsx').is_file())
+
+    def test_累计列把借贷方向写在括号内(self):
+        b=self.写('发生额.xlsx',[
+            ['公司名称','科目编码','科目名称','期初余额','本期借方','本期贷方','本年累计发生额（贷方）','本年累计发生额（借方）','期末余额'],
+            ['兰亭','1001010101','库存现金-人民币',3,2,1,6,12,9]])
+        rows=self.读(next(self.跑(b).glob('*_科目余额表.xlsx')))
+        self.assertEqual(rows[0][6:8],(12,6))
+
+    def test_跨年标题保留起止年(self):
+        b=self.写('两年.xlsx',[['2022年至2023年科目余额表'],['编制单位：嘉林'],
+                    ['科目编码','科目名称','期初余额','借方','贷方','期末余额'],
+                    ['1001010101','库存现金-人民币',4,2,0,6]])
+        result=self.跑(b)
+        self.assertTrue((result/'2022-2023年_嘉林_科目余额表.xlsx').is_file())
+
+    def test_同户同科目两期余额不能相加(self):
+        b=self.写('年度余额.xlsx',[
+            ['公司名称','科目编码','科目名称','会计期间','期初余额','本年累计借方','本年累计贷方','期末余额'],
+            ['东帆','1001010101','库存现金-人民币','2022-12',10,4,1,13],
+            ['东帆','1001010101','库存现金-人民币','2023-12',13,6,2,17]])
+        self.跑(b,error='不同期间的科目余额')
+
+    def test_鼎信诺表头编码与行公司全称可归同户(self):
+        n='泽川设计有限公司'
+        b=self.写('专用余额.xlsx',[['账套编码：L05'],['编制单位：'+n],
+              ['公司名称','科目编号','科目名称','借贷方向','是否明细科目','科目级次','账面期初数','账面借方发生额','账面贷方发生额','账面期末数'],
+              [n,'1001','库存现金','借','是',1,10,2,0,12]])
+        res=self.跑(self.流水([('L05','',2)]),b)
+        self.assertTrue((res/f'年度未注明_{n}_科目余额表.xlsx').is_file())
+        self.assertTrue((res/f'2026年_{n}_序时账.xlsx').is_file())
+
+    def test_鼎信诺序时账保留跨自然年的原表期间(self):
+        j=self.写('专用流水.xlsx',[['公司名称','记账时间','凭证种类','凭证号','会计期间','科目编号','科目名称','借方','贷方'],
+              ['月川','2025-01-02','记','008','2024年13期','1001010101','库存现金-人民币',5,0]])
+        res=self.跑(j)
+        f=res/'2024年_月川_序时账.xlsx'
+        self.assertTrue(f.is_file())
+        self.assertEqual(self.读(f)[0][-1],'2024年13期')
 
     def test_没有集团行仍识别公司总额和辅助(self):
         b=self.写('企业期末.xlsx',[

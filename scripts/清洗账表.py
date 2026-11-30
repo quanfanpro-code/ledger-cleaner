@@ -19,7 +19,7 @@ try:
 except ImportError as exc:
     raise SystemExit('缺少 Excel 读写组件。请由 Agent 按技能中的安装说明补齐后再运行。') from exc
 
-from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 读表, 查看结构, 金额, 位置, 核实分录日期
+from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 读表, 查看结构, 金额, 位置, 核实分录日期, 行会计期间
 from 接入鼎信诺 import 辅助表, 核对列, 应用辅助, 标记上级, 查看旧表, 直接下级, 维度资料, 维度来源, 读鼎信诺, 核对上级, 汇总
 
 
@@ -124,6 +124,22 @@ def 统一公司(books):
                     continue
             if name in codes and by_code.get(name,(None,))[0] != name:
                 raise 输入错误(f'{row.位置} 的公司名称「{name}」与另一公司编码重名，请核实来源。')
+
+
+def 核实余额期间(book):
+    periods = {}
+    for row in book.行:
+        if not row.期间:
+            continue
+        period = 行会计期间(row)
+        if not period:
+            continue
+        key = row.编码[0],row.编码[3]
+        prior,loc = periods.get(key,(period,row.位置))
+        if not (period.startswith(prior) or prior.startswith(period)):
+            raise 输入错误(f'{loc} 和 {row.位置} 是同公司同科目不同期间的科目余额（{prior}、{period}），请按期间分别导出。')
+        if len(period)>=len(prior):
+            periods[key] = period,row.位置
 
 
 def 识别分户余额(book):
@@ -840,7 +856,7 @@ def 安全名称(text,limit=None):
 def 导出年度(books):
     years = defaultdict(set)
     for book in books:
-        declared = {book.标注年度} - {''}
+        declared = set(book.标注年度)
         if book.期间:
             declared = {book.期间[:4],book.期间[8:12]}
         for row in book.行:
@@ -848,8 +864,7 @@ def 导出年度(books):
             if declared:
                 dest.update(declared)
             else:
-                period = re.match(r'^((?:19|20)\d{2})(?=年|[-/.]|(?:0[1-9]|1[0-2])$|$)',row.期间)
-                dest.add(period[1] if period else row.年份)
+                dest.add(行会计期间(row)[:4])
     return years
 
 
@@ -1052,6 +1067,8 @@ def main():
                     raise 输入错误(f'{row.位置} 公司标识与确认的本批账套不一致。')
                 row.编码 = (args.公司标识,*row.编码[1:])
         is_balance = book.类别 in ('余额表','核算项目余额表')
+        if is_balance:
+            核实余额期间(book)
         period = args.余额期间 if is_balance else args.序时期间
         if period:
             if book.期间 and book.期间 != period:
