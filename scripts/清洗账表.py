@@ -152,12 +152,15 @@ def 识别分户余额(book):
             return
     controls = {}
     subtotals = {}
+    # 同一公司同一科目按出现顺序，第一条空维度行是汇总，后面的空维度行是未填名称的明细。
+    空维度明细 = set()
     for row in book.行:
         if row.维度原文:
             continue
         key = row.编码[0],row.编码[3]
         if key in subtotals:
-            raise 输入错误(f'{row.位置} 同公司同科目有多条无辅助汇总，无法区分科目与明细。')
+            空维度明细.add(id(row))
+            continue
         subtotals[key] = row
     amounts = defaultdict(lambda:[0,0,0,0])
     for (_,code),row in subtotals.items():
@@ -178,8 +181,11 @@ def 识别分户余额(book):
         key = row.编码[0],row.编码[3]
         if key not in subtotals:
             raise 输入错误(f'{row.位置} 的辅助行找不到同公司的科目汇总。')
-        if row.维度原文:
+        if row.维度原文 or id(row) in 空维度明细:
             row.行类型,row.科目级次 = '辅助明细',None
+            if id(row) in 空维度明细:
+                row.行类型 = '未列明辅助项目'
+                row.辅助指定 = ('','未列明辅助项目','原行未填辅助名称')
             details[key].append(row)
         else:
             row.行类型 = '科目汇总'
@@ -387,7 +393,12 @@ def 账户规则(books, exact, overrides, roots, dimensions):
         candidates = account_names[code]
         normalized = {规范(x) for x in candidates}
         if len(normalized) > 1:
-            raise 输入错误(f'科目 {code} 在输入中有多个名称：{"、".join(sorted(candidates))}。请确认科目对应关系。')
+            leaves = {规范(re.split(r'[-_－]', name)[-1]) for name in candidates}
+            # 序时账常写短名称，余额表写全路径。末级相同就用分段最多的全称。
+            if len(leaves) == 1:
+                candidates = {max(candidates, key=lambda name: (len(re.split(r'[-_－]', name)), len(name)))}
+            else:
+                raise 输入错误(f'科目 {code} 在输入中有多个名称：{"、".join(sorted(candidates))}。请确认科目对应关系。')
         if not candidates:
             questions.append(f'{unresolved_names[code]}，科目 {code} 缺少可验证的科目名称。')
             continue
