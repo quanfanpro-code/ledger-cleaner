@@ -822,6 +822,8 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
         raise 输入错误(f'{path.name} / {sheet.title} 的表头会计期间与版式方案不一致。')
     period = plan_period or period
     formula_watch = columns.keys()
+    凭证续行 = bool(layout.get('凭证续行'))
+    续行来源 = None
     for number, cells in enumerate(sheet.iter_rows(min_row=end+1, max_col=width), end+1):
         pos = 位置(path.name, sheet.title, number)
         values = [cell.value for cell in cells]
@@ -912,14 +914,22 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
                 names[5] = bank if 规范(bank).endswith(规范(row.银行账号)) else f'{bank} {row.银行账号}'
                 row.编码 = (*row.编码[:4],row.银行账号,*row.编码[5:])
         if kind == '序时账':
-            row.日期 = 日期(val('日期'), book.epoch, pos)
-            row.凭证 = identifier('凭证号')
-            if not 有值(row.凭证):
-                raise 输入错误(f'{pos} 凭证号为空或无效。')
             row.摘要 = 文本(val('摘要'))
-            row.类型 = 文本(val('凭证类型'))
-            row.期间 = 文本(val('期间')) or row.日期.strftime('%Y-%m')
-            row.年份 = 文本(val('年度')) or str(row.日期.year)
+            if 凭证续行 and 续行来源 is not None and not 文本(val('日期')) and not identifier('凭证号'):
+                row.日期, row.凭证 = 续行来源[0], 续行来源[1]
+                row.类型 = 文本(val('凭证类型')) or 续行来源[2]
+                row.期间 = 文本(val('期间')) or 续行来源[3]
+                row.年份 = 文本(val('年度')) or 续行来源[4]
+            else:
+                row.日期 = 日期(val('日期'), book.epoch, pos)
+                row.凭证 = identifier('凭证号')
+                if not 有值(row.凭证):
+                    raise 输入错误(f'{pos} 凭证号为空或无效。')
+                row.类型 = 文本(val('凭证类型'))
+                row.期间 = 文本(val('期间')) or row.日期.strftime('%Y-%m')
+                row.年份 = 文本(val('年度')) or str(row.日期.year)
+                if 凭证续行:
+                    续行来源 = (row.日期, row.凭证, row.类型, row.期间, row.年份)
             row.行号 = identifier('行号')
             row.一级编码 = identifier('一级编码')
             row.一级科目 = 文本(val('一级科目'))

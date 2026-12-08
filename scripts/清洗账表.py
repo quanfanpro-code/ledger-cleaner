@@ -34,6 +34,8 @@ ROOT = Path(__file__).resolve().parents[1]
 金额列 = {'序时账': (6,7), '余额表': (4,6,7,8)}
 可选来源 = {1,3,5,6,7,8,9,'loan','interest','year','literal','currency'}
 期间格式 = re.compile(r'\d{4}-(?:0[1-9]|1[0-2])~\d{4}-(?:0[1-9]|1[0-2])')
+公司字段 = {'公司名称','公司','编制单位','账套名称','账套','账簿名称','账簿'}
+明确公司字段 = {'公司名称','公司','编制单位'}
 
 
 def 准备参数():
@@ -241,7 +243,7 @@ def 载入版式(file, input_names):
     if not isinstance(data,dict) or not data or len(input_names) != len(set(input_names)) or not data.keys() <= set(input_names):
         raise 输入错误('版式方案需以本次输入中互不重名的文件名为索引。')
     required = {'类型','工作表','表头末行','列'}
-    allowed = required | {'公司标识','会计期间'}
+    allowed = required | {'公司标识','会计期间','凭证续行'}
     result = {}
     for name,entry in data.items():
         if not isinstance(entry,dict) or not required <= entry.keys() <= allowed:
@@ -249,6 +251,8 @@ def 载入版式(file, input_names):
         kind,title,end,fields = (entry[key] for key in ('类型','工作表','表头末行','列'))
         if not isinstance(kind,str) or kind not in 表名 or not isinstance(title,str) or not title.strip():
             raise 输入错误(f'{name} 的版式方案需要有效的类型和工作表名称。')
+        if '凭证续行' in entry and (kind != '序时账' or not isinstance(entry['凭证续行'],bool)):
+            raise 输入错误(f'{name} 的「凭证续行」只有序时账可用，且需要填写 true 或 false。')
         if type(end) is not int or not 1 <= end <= 10000 or not isinstance(fields,dict) or not fields.keys() <= 字段.keys():
             raise 输入错误(f'{name} 的版式方案表头行号或字段不合法。')
         columns = {}
@@ -268,6 +272,85 @@ def 载入版式(file, input_names):
                 raise 输入错误(f'{name} 的余额表期间需要填写起止月份，例如 2025-01~2025-12。')
         result[name] = {**entry,'列':columns}
     return result
+
+
+def 通用公司字段(text):
+    """列头或标题去掉括号分组前缀和连接符后，须完整等于通用公司字段。"""
+    core = re.sub(r'^(?:\s*[（(][^（）()]{0,40}[)）])+','',str(text)).strip()
+    core = re.sub(r'[\s#＃_－\-—―_/、.．:：]+','',core)
+    return core if core in 公司字段 else ''
+
+
+def 像公司名(value):
+    """排除空值、编号和字段标题本身，只把像名称的文本当公司证据。"""
+    text = 文本(value)
+    if not text or 通用公司字段(text):
+        return ''
+    if re.fullmatch(r'[\d０-９\s.\-—－_/、（）()#＃]+',text) or re.fullmatch(r'[A-Za-z]{0,5}[0-9０-９][A-Za-z0-9０-９_\-./]*',text):
+        return ''
+    return text
+
+
+def 像机构名(value):
+    """账套、账簿这类通用标签的值须带法律形态后缀才算机构名，法定总账等不算。"""
+    return bool(re.search(r'(?:公司|合伙企业|合作社|Ltd|Inc|LLC|Limited)$',文本(value),re.I))
+
+
+def 文件公司(path,page,limit):
+    """收集文件自报的公司名称：前若干行的冒号标题和通用名称列，名称列扫到末行。
+    证据唯一才返回名称；不唯一、只有编号或缺证据时返回 None，交给原有识别流程。"""
+    named = {}
+    book = load_workbook(path,read_only=True,data_only=True,keep_links=False)
+    try:
+        for name in ([page] if page else book.sheetnames):
+            if name not in book.sheetnames:
+                continue
+            sheet = book[name]
+            sheet.reset_dimensions()
+            columns = {}
+            for number,row in enumerate(sheet.iter_rows(max_row=limit,values_only=True),1):
+                for col,value in enumerate(row):
+                    text = 文本(value)
+                    if not text:
+                        continue
+                    head,*tail = re.split(r'[:：]',text,maxsplit=1)
+                    core = 通用公司字段(head)
+                    if tail and core:
+                        raw = tail[0].strip()
+                        found = 像公司名(raw) if core in 明确公司字段 or 像机构名(raw) else ''
+                        if found and 规范(found) not in named:
+                            named[规范(found)] = found
+                        continue
+                    if 通用公司字段(text) and col not in columns:
+                        columns[col] = (number,通用公司字段(text))
+            if columns:
+                start = min(number for number,_ in columns.values())
+                for number,row in enumerate(sheet.iter_rows(min_row=start+1,values_only=True),start+1):
+                    for col,(begin,core) in columns.items():
+                        raw = 文本(row[col]) if number > begin and col < len(row) else ''
+                        found = 像公司名(raw) if core in 明确公司字段 or 像机构名(raw) else ''
+                        if found and 规范(found) not in named:
+                            named[规范(found)] = found
+    finally:
+        book.close()
+    return next(iter(named.values())) if len(named) == 1 else None
+
+
+def 早查公司(inp,args,layouts):
+    """两份 xlsx/xlsm 才比对自报的公司，都唯一且不同时立即停批，其余交旧流程。"""
+    if len(inp) != 2 or any(file.suffix.casefold() not in ('.xlsx','.xlsm') for _,file,_ in inp):
+        return
+    confirmed = []
+    for _,file,sheet in inp:
+        page = sheet or args.工作表 or (layouts.get(file.name) or {}).get('工作表')
+        name = 文件公司(file,page,args.表头扫描行数)
+        if name:
+            confirmed.append((file.name,name))
+    if len(confirmed) == 2 and 规范(confirmed[0][1]) != 规范(confirmed[1][1]):
+        left,right = confirmed
+        raise 输入错误(
+            f'两份文件各自明确标注的公司不同，疑似混入了不同批次的账表：'
+            f'{left[0]} 为「{left[1]}」，{right[0]} 为「{right[1]}」。请分开清洗或先核实文件。')
 
 
 def 补充规则(title):
@@ -1050,9 +1133,10 @@ def main():
         print(json.dumps([(查看结构 if file.suffix.casefold() in ('.xlsx','.xlsm') else 查看旧表)(file,args.样例行数)
                           for _,file,_ in inp],ensure_ascii=False,default=str))
         return
+    layouts = 载入版式(args.版式方案,[file.name for _,file,_ in inp])
+    早查公司(inp,args,layouts)
     overrides = 载入别名(args.表头别名)
     assigned = 载入指定列(args.指定列)
-    layouts = 载入版式(args.版式方案,[file.name for _,file,_ in inp])
     books,supplements = [],{}
     seen = {}
     inputs = []
