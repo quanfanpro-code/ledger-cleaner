@@ -649,6 +649,53 @@ def 辅助规则(books, rules, catalog):
     return choose
 
 
+def 前段编码(code):
+    """去掉点或横杠的最后一段，得到分段上级编码候选。"""
+    cut = max(code.rfind(sep) for sep in '.-')
+    return code[:cut] if cut > 0 else ''
+
+
+def 校验科目级次(book):
+    """在同公司同期间的科目汇总行内沿分段编码找真实存在、可唯一定位的最近上级，核对父子级次；不重算级次，证据不足只记待核。"""
+    rows = [r for r in book.行 if r.行类型 == '科目汇总']
+    if not any(r.科目级次 is not None for r in rows):
+        return
+    groups = defaultdict(list)
+    for row in rows:
+        groups[(row.编码[0],行会计期间(row) or book.期间)].append(row)
+    for group in groups.values():
+        catalog = defaultdict(list)
+        for row in group:
+            catalog[row.编码[3]].append(row)
+        for child in group:
+            code, level = child.编码[3], child.科目级次
+            parent, walk = None, code
+            while walk:
+                walk = 前段编码(walk)
+                hits = catalog.get(walk) if walk else None
+                if not hits:
+                    continue
+                if len(hits) > 1:
+                    book.警示.append((child.位置,'分段上级不唯一',f'科目 {code} 的分段上级 {walk} 在同一公司有多行，无法唯一定位，保留原级次和金额'))
+                else:
+                    parent = hits[0]
+                break
+            if parent is None:
+                if level is not None and re.fullmatch(r'\d+',code):
+                    for end in range(len(code)-1,0,-1):
+                        hits = catalog.get(code[:end])
+                        if hits:
+                            if len(hits) == 1 and hits[0].科目级次 is not None and level <= hits[0].科目级次:
+                                book.警示.append((child.位置,'科目级次证据不足',f'科目 {code} 级次 {level} 与纯数字前缀上级 {code[:end]} 级次 {hits[0].科目级次} 相同或倒挂，证据不足，保留原级次和金额'))
+                            break
+                continue
+            if level is None or parent.科目级次 is None:
+                book.警示.append((child.位置,'科目级次缺失',f'科目 {code} 与分段上级 {parent.编码[3]} 中有级次空缺，无法核对，保留原值'))
+            elif level <= parent.科目级次:
+                raise 输入错误(f'科目 {code}（{child.位置}）级次为 {level}，其分段上级 {parent.编码[3]}（{parent.位置}）级次为 {parent.科目级次}，父子级次相同或倒挂，子科目级次必须大于上级。')
+
+
+
 def 向量合计(rows, size):
     amounts = [0] * size
     for row in rows:
@@ -1184,6 +1231,7 @@ def main():
                 for row in book.行:
                     key = row.编码[0],row.编码[3]
                     row.行类型 = '辅助明细' if row.科目级次 is None and key in graded else '科目汇总'
+            校验科目级次(book)
             originally_leaf = {id(row) for row in book.行 if row.末级}
             标记上级(book.行)
             if native and '末级' in book.字段:
