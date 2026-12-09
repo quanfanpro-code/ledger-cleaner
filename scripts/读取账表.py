@@ -148,6 +148,9 @@ class 行:
     名称作标识: bool = False
     维度原文: str = ''
     维度项: dict = field(default_factory=dict)
+    原列: dict = field(default_factory=dict)
+    确认维度: list | None = None
+    实有维度: tuple | None = None
 
 
 @dataclass
@@ -514,6 +517,84 @@ def _列说明(columns):
                     for side in ('借方','贷方') if columns.get(side) is not None)
 
 
+def 期间跨年(period):
+    text = str(period or '')
+    match = re.fullmatch(r'((?:19|20)\d{2})-\d{2}~((?:19|20)\d{2})-\d{2}', text)
+    if match:
+        return match[1] != match[2]
+    return 跨年期间(text)
+
+
+def _金额文本(value, precision):
+    number = Decimal(value) / (Decimal(10) ** precision)
+    return f'{number:.{precision}f}'
+
+
+def _已选组名(columns, groups):
+    if not groups:
+        return '已选'
+    selected = (columns.get('借方'), columns.get('贷方'))
+    for label, pair in groups.items():
+        if (pair.get('借方'), pair.get('贷方')) == selected:
+            return label
+    return '已选'
+
+
+def 核对跨年发生额(样本, groups, columns, position, precision):
+    """核对模型已指出的列，只返回核对依据，原列和原金额只读。"""
+    basis = f'按已确认的{_列说明(columns)}读取，未改选其他列'
+    if not 样本:
+        return basis
+
+    selected = _已选组名(columns, groups)
+    pairs = groups or {'已选': columns}
+    mismatches = {}
+    for label in pairs:
+        bad = []
+        for item in 样本:
+            debit, credit = item['组'][label]
+            if item['期初'] + debit - credit != item['期末']:
+                bad.append(item)
+        mismatches[label] = bad
+
+    def 明细(item, label):
+        debit, credit = item['组'][label]
+        return (f'{item["位置"]} 科目 {item["科目"]} 期初{_金额文本(item["期初"], precision)}、'
+                f'{label}借方{_金额文本(debit, precision)}、贷方{_金额文本(credit, precision)}、'
+                f'期末{_金额文本(item["期末"], precision)}。')
+
+    if mismatches[selected]:
+        lines = [f'{position} 已选发生额列对不上期初加借方减贷方等于期末。'
+                 '请模型核查原表并确认列后重跑。脚本没有改用其他列。']
+        for label, bad in mismatches.items():
+            lines.append(f'{label}{_列说明(pairs[label])}：{len(样本) - len(bad)} 行对得上，{len(bad)} 行对不上。')
+            lines.extend(明细(item, label) for item in bad[:5])
+        raise 输入错误('\n'.join(lines))
+
+    for label, bad in mismatches.items():
+        if label == selected or bad:
+            continue
+        example = next((item for item in 样本 if item['组'][label] != item['组'][selected]), None)
+        if example:
+            raise 输入错误(
+                f'{position} 已选{selected}{_列说明(pairs[selected])}和{label}{_列说明(pairs[label])}'
+                '都能对回期末，但借贷发生额不同。请模型核实报表口径并只传入确认的一组。'
+                '\n' + 明细(example, selected) + '\n' + 明细(example, label))
+    return basis
+
+
+def 记录发生额(样本, row, code, amounts, values, groups, position, precision):
+    bundled = {}
+    if groups:
+        for label, pair in groups.items():
+            bundled[label] = tuple(
+                金额(values[pair[side]] if pair[side] < len(values) else None, position, pair[side], precision)
+                for side in ('借方', '贷方'))
+    else:
+        bundled['已选'] = (amounts[1], amounts[2])
+    样本.append({'行': row, '位置': row.位置, '科目': code, '期初': amounts[0], '期末': amounts[3], '组': bundled})
+
+
 def 匹配表头(kind, grid, extra, limits):
     best = None
     identity_aliases = 字段['组合'] | 字段['科目编码'] | extra.get('组合',set()) | extra.get('科目编码',set())
@@ -564,58 +645,31 @@ def 按方案定位(path, book, parts, kind, forced, layout):
     if any(col >= width for col in columns.values()):
         raise 输入错误(f'{path.name} / {title} 的版式方案选了超出表头范围的列。')
     merges, formulas = 读取布局(path, parts[title])
-    header = [[规范(v) for v in row] for row in 展开表头(raw,merges)[-4:]]
-    recognized = 列候选(selected_kind,header,{})
-    for field in 金额字段 & columns.keys():
-        col = columns[field]
-        headings = ''.join(row[col] for row in header)
-        if any(token in headings for token in ('原币','外币','交易币','foreigncurrency','entered')):
-            raise 输入错误(f'{path.name} / {title} 的{get_column_letter(col+1)}列标注为原币或外币，请核对本位币口径。')
-        known = {key for key in 金额字段 if any(index == col for _,index in recognized.get(key,()))}
-        if known and field not in known:
-            raise 输入错误(f'{path.name} / {title} 的{get_column_letter(col+1)}列标注「{"、".join(sorted(known))}」，与版式方案的「{field}」冲突。')
     last = list(raw[-1]) + [None]*(width-len(raw[-1]))
-    id_key = '组合' if '组合' in columns else '科目编码'
-    id_value = last[columns[id_key]]
-    if 有值(id_value) and 规范(id_value) not in 字段[id_key] and any(
-        isinstance(last[columns[key]],(int,float)) for key in 金额字段 & columns.keys()
-    ):
-        raise 输入错误(f'{path.name} / {title} 第{end}行已有科目标识和金额数据，请核对表头末行，避免漏读。')
+    for key in 金额字段 & columns.keys():
+        col = columns[key]
+        value = last[col]
+        if isinstance(value,(int,float)) and not isinstance(value,bool):
+            cell = f'{get_column_letter(col+1)}{end}'
+            raise 输入错误(f'{path.name} / {title} 第{end}行{cell}已是金额数据，请改表头末行。')
+    if {'组合','科目编码'} <= columns.keys():
+        sample = next(sheet.iter_rows(min_row=end+1, max_row=end+20, values_only=True), None)
+        def shown(key):
+            col = columns[key]
+            if not sample or col >= len(sample) or sample[col] is None:
+                return ''
+            return sample[col]
+        raise 输入错误(
+            f'{path.name} / {title} 同时确认了拼接列和独立科目列，没有改选。'
+            f'拼接列原值「{shown("组合")}」，科目编码原值「{shown("科目编码")}」。请只保留一套。')
     matches = {key:(1,[index]) for key,index in columns.items()}
     return selected_kind, sheet, (None,end,matches,required), merges, formulas, raw
 
 
 def 定位表(path, book, kind, forced, limit, extra, layout):
-    parts = dict(工作表部件(path))
-    if layout:
-        return 按方案定位(path, book, parts, kind, forced, layout)
-    candidates = []
-    aliases = 字段['组合'] | 字段['科目编码'] | extra.get('组合',set()) | extra.get('科目编码',set())
-    for sheet in book.worksheets:
-        if (forced and sheet.title != forced) or (not forced and sheet.sheet_state != 'visible'):
-            continue
-        part = parts.get(sheet.title)
-        if not part:
-            continue
-        sheet.reset_dimensions()
-        raw = list(sheet.iter_rows(min_row=1, max_row=limit, values_only=True))
-        # 先找科目标识，避开封面和纯空表。
-        if not any(规范(v) in aliases for row in raw for v in row):
-            continue
-        merges, formulas = 读取布局(path, part)
-        grid = [[规范(v) for v in row] for row in 展开表头(raw, merges)]
-        for option in ([kind] if kind else ['序时账', '余额表']):
-            hit = 匹配表头(option, grid, extra, limit)
-            if hit:
-                candidates.append((option, sheet, hit, merges, formulas, raw))
-    if not candidates:
-        sheets = '、'.join(book.sheetnames)
-        raise 输入错误(f'{path.name} 未找到完整的{kind or "序时账或余额表"}表头。'
-                  f'已查看前{limit}行，工作表：{sheets}。请先查看结构，核对科目、借贷金额及凭证或期初期末，再提供版式方案。')
-    if len(candidates) != 1:
-        options = '；'.join(f'{sheet.title} 第{hit[1]}行（{option}）' for option, sheet, hit, *_ in candidates)
-        raise 输入错误(f'{path.name} 有多个表或格式候选：{options}。请确认工作表和表类型。')
-    return candidates[0]
+    if not layout:
+        raise 输入错误(f'{path.name} 尚未确认工作表、表头行和列。脚本不会自行选择列。')
+    return 按方案定位(path, book, dict(工作表部件(path)), kind, forced, layout)
 
 
 组合格式 = re.compile(r'[0-9A-Za-z_/-]+(?:[.．][0-9A-Za-z_/-]+){9}\Z')
@@ -846,6 +900,14 @@ def 表头期间(top_text):
     return ''
 
 
+def 确认报表期间(header_text, layout, position):
+    source = 表头期间(header_text)
+    confirmed = (layout or {}).get('会计期间', '')
+    if source and confirmed and source != confirmed:
+        raise 输入错误(f'{position} 的表头会计期间与版式方案不一致。')
+    return confirmed or source
+
+
 def 核实分录日期(rows, period):
     if period:
         for row in rows:
@@ -912,6 +974,41 @@ def 分列数据(val, identifier, columns, company, position):
     return tuple(parts),names,lender,identifier('合同编码'),conflict
 
 
+维度原值 = {
+    '部门': ('部门编码', '部门'),
+    '子科目': ('子科目编码', '子科目'),
+    '产品': ('产品编码', '产品'),
+    '项目': ('项目编码', '项目'),
+    '往来': ('往来编码', '往来'),
+    '客户': ('客户编码', '客户'),
+    '供应商': ('供应商编码', '供应商'),
+    '个人': ('个人编码', '个人'),
+    '银行': ('银行编码', '银行'),
+    '银行账号': ('银行账号', '银行账号'),
+    '贷款银行': ('贷款银行编码', '贷款银行'),
+    '辅助记录': ('辅助编码', '辅助名称'),
+}
+
+
+def 记下确认维度(row, layout, identifier, textual):
+    if not layout:
+        return
+    dims = layout.get('辅助维度')
+    if not isinstance(dims, list):
+        return
+    row.确认维度 = list(dims)
+    found = {}
+    for name in dims:
+        pair = 维度原值.get(name)
+        if not pair:
+            continue
+        code_key, name_key = pair
+        found[name] = (identifier(code_key), 文本(textual(name_key)))
+    if '银行' in layout.get('列', {}) and '银行' not in found:
+        found['银行'] = (identifier('银行编码'), 文本(textual('银行')))
+    row.原列 = found
+
+
 def 读表(path, kind=None, forced=None, limit=120, extra=None, assigned=None, precision=2, layout=None, company_hint=None, period_hint=None):
     book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
     try:
@@ -964,22 +1061,16 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
     active = {}
     amount_keys = ['借方','贷方'] if kind == '序时账' else ['期初','借方','贷方','期末']
     top_text = ' '.join(文本(v) for row in raw[:end] for v in row if isinstance(v, str))
-    period = 表头期间(top_text)
-    plan_period = layout.get('会计期间','')
-    if period and plan_period and period != plan_period:
-        raise 输入错误(f'{path.name} / {sheet.title} 的表头会计期间与版式方案不一致。')
-    period = plan_period or period
-
-    def 可核实金额():
-        # 证据扫描覆盖整张数据区，候选列即使位于已选列右侧也不会被截断。
-        for cells in sheet.iter_rows(min_row=end+1):
-            yield [cell.value for cell in cells]
+    period = 确认报表期间(top_text, layout, f'{path.name} / {sheet.title}')
 
     列依据 = ''
+    发生额 = layout.get('发生额') or None
+    发生额样本 = []
     if kind == '余额表':
-        列依据 = 核实累计列(展开表头(raw[:end],merges), columns, f'{path.name} / {sheet.title}',
-                            period or period_hint or top_text, 可核实金额(), precision) or ''
+        列依据 = f'按已确认的{_列说明(columns)}读取，未改选其他列'
     width = max(max(columns.values())+1, min(12, max(map(len, raw))))
+    if 发生额:
+        width = max(width, max(pair[side] for pair in 发生额.values() for side in ('借方', '贷方')) + 1)
     if len(set(columns.values())) != len(columns):
         raise 输入错误(f'{path.name} / {sheet.title}：多个字段匹配到了同一列，请核对表头或指定列。')
     for left, top, right, bottom in merges:
@@ -1125,6 +1216,9 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
             row.科目级次 = 解析科目级次(identifier('科目级次'),pos)
             if kind == '余额表' and not row.行类型 and row.科目级次 is not None:
                 row.行类型 = '科目汇总'
+        记下确认维度(row, layout, identifier, val)
+        if kind == '余额表' and 期间跨年(period or period_hint):
+            记录发生额(发生额样本, row, row.编码[3], amounts, values, 发生额, pos, precision)
         rows.append(row)
     if header_fallback and len(header_fallback)<len(rows):
         pending = {id(r) for r in header_fallback}
@@ -1147,6 +1241,11 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
         raise 输入错误(f'{path.name} / {sheet.title} 找到表头，但没有可转换的账户明细。')
     if kind == '序时账':
         核实分录日期(rows,period)
+    if kind == '余额表' and 期间跨年(period or period_hint):
+        kept = {id(row) for row in rows}
+        列依据 = 核对跨年发生额(
+            [item for item in 发生额样本 if id(item['行']) in kept],
+            发生额, columns, f'{path.name} / {sheet.title}', precision)
     method = '版式方案' if layout else ('分列自动识别' if split_layout else '账户组合自动识别')
     result = 表(kind,path.name,sheet.title,end,columns,rows,totals,period,warnings,method,集团控制=controls,标注年度=表头年度(top_text),列依据=列依据)
     result.补公司全称(header_code,full_name)

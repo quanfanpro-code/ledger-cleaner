@@ -19,7 +19,7 @@ try:
 except ImportError as exc:
     raise SystemExit('缺少 Excel 读写组件。请由 Agent 按技能中的安装说明补齐后再运行。') from exc
 
-from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 读表, 查看结构, 金额, 位置, 核实分录日期, 行会计期间, 金额文字
+from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 标识, 读表, 查看结构, 金额, 位置, 核实分录日期, 行会计期间, 金额文字
 from 接入鼎信诺 import 辅助表, 核对列, 应用辅助, 标记上级, 查看旧表, 直接下级, 维度资料, 维度来源, 采用维度, 读鼎信诺, 核对上级, 汇总
 
 
@@ -34,12 +34,10 @@ ROOT = Path(__file__).resolve().parents[1]
 金额列 = {'序时账': (6,7), '余额表': (4,6,7,8)}
 可选来源 = {1,3,5,6,7,8,9,'loan','interest','year','literal','currency'}
 期间格式 = re.compile(r'\d{4}-(?:0[1-9]|1[0-2])~\d{4}-(?:0[1-9]|1[0-2])')
-公司字段 = {'公司名称','公司','编制单位','账套名称','账套','账簿名称','账簿'}
-明确公司字段 = {'公司名称','公司','编制单位'}
 
 
 def 准备参数():
-    p = argparse.ArgumentParser(description='自动识别并清洗序时账或科目余额表。')
+    p = argparse.ArgumentParser(description='按已确认的版式方案清洗序时账或科目余额表。')
     p.add_argument('--输入', type=Path, nargs='+', help='一个或多个源工作簿，顺序随意')
     p.add_argument('--序时账', type=Path, help='已确认此文件为序时账时使用')
     p.add_argument('--余额表', type=Path, help='已确认此文件为余额表时使用')
@@ -236,25 +234,63 @@ def 载入指定列(file):
     return result
 
 
+方案类型 = {'序时账','余额表','核算项目明细表','核算项目余额表'}
+方案列 = set(字段) | {'末级','级次','合并辅助','账面借方','账面贷方','年','月','币种'}
+维度覆盖 = {
+    '部门': ('部门','部门编码'),
+    '子科目': ('子科目','子科目编码'),
+    '产品': ('产品','产品编码'),
+    '项目': ('项目','项目编码'),
+    '往来': ('往来','往来编码'),
+    '客户': ('客户','客户编码'),
+    '供应商': ('供应商','供应商编码'),
+    '个人': ('个人','个人编码'),
+    '银行': ('银行','银行编码'),
+    '银行账号': ('银行账号',),
+    '贷款银行': ('贷款银行','贷款银行编码'),
+    '辅助记录': ('辅助维度','辅助编码','辅助名称','维度组合','合并辅助'),
+    '组合': ('组合',),
+}
+列归属 = {column: name for name, columns in 维度覆盖.items() for column in columns}
+
+
+def 检查辅助维度(name, dims, fields):
+    if not isinstance(dims, list) or any(not isinstance(item, str) or item not in 维度覆盖 for item in dims):
+        raise 输入错误(f'{name} 的辅助维度要写成名称列表。确认原表没有辅助维度时写 []。')
+    if '组合' in dims and len(dims) > 1:
+        raise 输入错误(f'{name} 把拼接列和其他辅助维度写在一起。请先对照同一笔记录，独立列够用就不要选拼接列。')
+    missing = [item for item in dims if not any(key in fields for key in 维度覆盖[item])]
+    if missing:
+        raise 输入错误(f'{name} 确认了辅助维度「{"、".join(missing)}」，列里没有对应列。')
+    extra = [key for key in fields if 列归属.get(key) and 列归属[key] not in dims]
+    if extra:
+        raise 输入错误(f'{name} 的列里还有尚未确认的辅助维度：{"、".join(extra)}。不会把没确认的维度当成没有。')
+
+
 def 载入版式(file, input_names):
     if not file:
         return {}
     data = json.loads(file.read_text(encoding='utf-8-sig'))
     if not isinstance(data,dict) or not data or len(input_names) != len(set(input_names)) or not data.keys() <= set(input_names):
         raise 输入错误('版式方案需以本次输入中互不重名的文件名为索引。')
-    required = {'类型','工作表','表头末行','列'}
-    allowed = required | {'公司标识','会计期间','凭证续行'}
+    required = {'类型','工作表','表头末行','列','辅助维度'}
+    allowed = required | {'公司标识','会计期间','凭证续行','读取','发生额','附页'}
     result = {}
     for name,entry in data.items():
-        if not isinstance(entry,dict) or not required <= entry.keys() <= allowed:
-            raise 输入错误(f'{name} 的版式方案应包含类型、工作表、表头末行和列。')
+        if not isinstance(entry,dict) or '辅助维度' not in entry:
+            raise 输入错误(f'{name} 尚未确认辅助维度。确认原表没有时写 []，脚本不会把没写的当成没有。')
+        if not required <= entry.keys() <= allowed:
+            raise 输入错误(f'{name} 的版式方案应包含类型、工作表、表头末行、列和辅助维度。')
         kind,title,end,fields = (entry[key] for key in ('类型','工作表','表头末行','列'))
-        if not isinstance(kind,str) or kind not in 表名 or not isinstance(title,str) or not title.strip():
+        if not isinstance(kind,str) or kind not in 方案类型 or not isinstance(title,str) or not title.strip():
             raise 输入错误(f'{name} 的版式方案需要有效的类型和工作表名称。')
+        if entry.get('读取') not in (None,'通用','鼎信诺'):
+            raise 输入错误(f'{name} 的读取方式只能是「通用」或「鼎信诺」。')
         if '凭证续行' in entry and (kind != '序时账' or not isinstance(entry['凭证续行'],bool)):
             raise 输入错误(f'{name} 的「凭证续行」只有序时账可用，且需要填写 true 或 false。')
-        if type(end) is not int or not 1 <= end <= 10000 or not isinstance(fields,dict) or not fields.keys() <= 字段.keys():
+        if type(end) is not int or not 1 <= end <= 10000 or not isinstance(fields,dict) or not fields.keys() <= 方案列:
             raise 输入错误(f'{name} 的版式方案表头行号或字段不合法。')
+        检查辅助维度(name, entry['辅助维度'], fields)
         columns = {}
         for key,value in fields.items():
             if not isinstance(value,str) or not re.fullmatch('[A-Za-z]{1,3}',value.strip()):
@@ -270,87 +306,101 @@ def 载入版式(file, input_names):
             if (not isinstance(period,str) or
                 not 期间格式.fullmatch(period) or period[:7] > period[8:]):
                 raise 输入错误(f'{name} 的余额表期间需要填写起止月份，例如 2025-01~2025-12。')
+        groups = 解析发生额(name, entry.get('发生额'), columns)
+        appendix = 解析附页(name, entry.get('附页'))
         result[name] = {**entry,'列':columns}
+        if groups:
+            result[name]['发生额'] = groups
+        if appendix:
+            result[name]['附页'] = appendix
     return result
 
 
-def 通用公司字段(text):
-    """列头或标题去掉括号分组前缀和连接符后，须完整等于通用公司字段。"""
-    core = re.sub(r'^(?:\s*[（(][^（）()]{0,40}[)）])+','',str(text)).strip()
-    core = re.sub(r'[\s#＃_－\-—―_/、.．:：]+','',core)
-    return core if core in 公司字段 else ''
+def 列号(name, label, letter):
+    if not isinstance(letter, str) or not re.fullmatch(r'[A-Za-z]{1,3}', letter.strip()):
+        raise 输入错误(f'{name} 的「{label}」需要填写 Excel 列字母。')
+    col = column_index_from_string(letter.strip())
+    if col > 16384:
+        raise 输入错误(f'{name} 的「{label}」指定列超出范围。')
+    return col - 1
 
 
-def 像公司名(value):
-    """排除空值、编号和字段标题本身，只把像名称的文本当公司证据。"""
-    text = 文本(value)
-    if not text or 通用公司字段(text):
-        return ''
-    if re.fullmatch(r'[\d０-９\s.\-—－_/、（）()#＃]+',text) or re.fullmatch(r'[A-Za-z]{0,5}[0-9０-９][A-Za-z0-9０-９_\-./]*',text):
-        return ''
-    return text
+def 解析发生额(name, raw, columns):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) != {'本期', '累计'}:
+        raise 输入错误(f'{name} 的发生额要同时写出本期和本年累计的借方、贷方列。')
+    groups = {}
+    for label, pair in raw.items():
+        if not isinstance(pair, dict) or set(pair) != {'借方', '贷方'}:
+            raise 输入错误(f'{name} 的{label}发生额要写出借方和贷方两列。')
+        groups[label] = {side: 列号(name, f'{label}{side}', pair[side]) for side in ('借方', '贷方')}
+        if groups[label]['借方'] == groups[label]['贷方']:
+            raise 输入错误(f'{name} 的{label}借方和贷方不能是同一列。')
+    selected = (columns.get('借方'), columns.get('贷方'))
+    if selected not in {(pair['借方'], pair['贷方']) for pair in groups.values()}:
+        raise 输入错误(f'{name} 已选的借方、贷方不是本期或本年累计中的一组，脚本不会另找其他列。')
+    return groups
 
 
-def 像机构名(value):
-    """账套、账簿这类通用标签的值须带法律形态后缀才算机构名，法定总账等不算。"""
-    return bool(re.search(r'(?:公司|合伙企业|合作社|Ltd|Inc|LLC|Limited)$',文本(value),re.I))
+def 解析附页(name, raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) != {'工作表', '表头末行', '列'}:
+        raise 输入错误(f'{name} 的附页要写明工作表、表头末行，以及行号和级次两列。')
+    title, end, fields = raw['工作表'], raw['表头末行'], raw['列']
+    if not isinstance(title, str) or not title.strip() or type(end) is not int or not 1 <= end <= 10000:
+        raise 输入错误(f'{name} 的附页工作表或表头末行无效。')
+    if not isinstance(fields, dict) or set(fields) != {'行号', '级次'}:
+        raise 输入错误(f'{name} 的附页要指定行号列和级次列，脚本不会按页名自行寻找。')
+    return {'工作表': title.strip(), '表头末行': end,
+            '列': {key: 列号(name, f'附页{key}', fields[key]) for key in ('行号', '级次')}}
 
 
-def 文件公司(path,page,limit):
-    """收集文件自报的公司名称：前若干行的冒号标题和通用名称列，名称列扫到末行。
-    证据唯一才返回名称；不唯一、只有编号或缺证据时返回 None，交给原有识别流程。"""
-    named = {}
-    book = load_workbook(path,read_only=True,data_only=True,keep_links=False)
+def 指定列公司(path, layout):
+    """只使用模型确认的名称、编码或后备公司标识。"""
+    columns = {key: col for key, col in layout.get('列', {}).items() if key in ('公司', '公司编码')}
+    fallback = layout.get('公司标识')
+    if not columns:
+        return {'公司标识': fallback} if fallback else {}
+    title, end = layout['工作表'], layout['表头末行']
+    found = {}
+    book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
     try:
-        for name in ([page] if page else book.sheetnames):
-            if name not in book.sheetnames:
-                continue
-            sheet = book[name]
-            sheet.reset_dimensions()
-            columns = {}
-            for number,row in enumerate(sheet.iter_rows(max_row=limit,values_only=True),1):
-                for col,value in enumerate(row):
-                    text = 文本(value)
-                    if not text:
-                        continue
-                    head,*tail = re.split(r'[:：]',text,maxsplit=1)
-                    core = 通用公司字段(head)
-                    if tail and core:
-                        raw = tail[0].strip()
-                        found = 像公司名(raw) if core in 明确公司字段 or 像机构名(raw) else ''
-                        if found and 规范(found) not in named:
-                            named[规范(found)] = found
-                        continue
-                    if 通用公司字段(text) and col not in columns:
-                        columns[col] = (number,通用公司字段(text))
-            if columns:
-                start = min(number for number,_ in columns.values())
-                for number,row in enumerate(sheet.iter_rows(min_row=start+1,values_only=True),start+1):
-                    for col,(begin,core) in columns.items():
-                        raw = 文本(row[col]) if number > begin and col < len(row) else ''
-                        found = 像公司名(raw) if core in 明确公司字段 or 像机构名(raw) else ''
-                        if found and 规范(found) not in named:
-                            named[规范(found)] = found
+        if title not in book.sheetnames:
+            return {}
+        for number, row in enumerate(book[title].iter_rows(min_row=end + 1), end + 1):
+            for key, col in columns.items():
+                if col >= len(row):
+                    continue
+                cell = row[col]
+                value = 标识(cell, 位置(path.name, title, number)) if key == '公司编码' else 文本(cell.value)
+                if not 有值(value):
+                    continue
+                if found.setdefault(key, value) != value:
+                    return {}
     finally:
         book.close()
-    return next(iter(named.values())) if len(named) == 1 else None
+    return found or ({'公司标识': fallback} if fallback else {})
 
 
-def 早查公司(inp,args,layouts):
-    """两份 xlsx/xlsm 才比对自报的公司，都唯一且不同时立即停批，其余交旧流程。"""
+def 早查公司(inp,layouts):
+    """只比较两表都明确给出的同类标识，完整读取后再核对名称和编码关系。"""
     if len(inp) != 2 or any(file.suffix.casefold() not in ('.xlsx','.xlsm') for _,file,_ in inp):
         return
-    confirmed = []
-    for _,file,sheet in inp:
-        page = sheet or args.工作表 or (layouts.get(file.name) or {}).get('工作表')
-        name = 文件公司(file,page,args.表头扫描行数)
-        if name:
-            confirmed.append((file.name,name))
-    if len(confirmed) == 2 and 规范(confirmed[0][1]) != 规范(confirmed[1][1]):
-        left,right = confirmed
-        raise 输入错误(
-            f'两份文件各自明确标注的公司不同，疑似混入了不同批次的账表：'
-            f'{left[0]} 为「{left[1]}」，{right[0]} 为「{right[1]}」。请分开清洗或先核实文件。')
+    left, right = [file for _,file,_ in inp]
+    left_ids = 指定列公司(left, layouts.get(left.name, {}))
+    right_ids = 指定列公司(right, layouts.get(right.name, {}))
+    for key in ('公司编码', '公司', '公司标识'):
+        if key not in left_ids or key not in right_ids:
+            continue
+        a, b = left_ids[key], right_ids[key]
+        same = a == b if key == '公司编码' else 规范(a) == 规范(b)
+        if not same:
+            raise 输入错误(
+                f'两份文件各自明确标注的公司不同，疑似混入了不同批次的账表：'
+                f'{left.name} 为「{a}」，{right.name} 为「{b}」。请分开清洗或先核实文件。')
+        return
 
 
 def 补充规则(title):
@@ -489,6 +539,29 @@ def 归类无类型辅助(books):
                 row.行类型 = '辅助明细'
 
 
+def 标注实有维度(books):
+    """同一公司、同一期间、同一科目里，只统计原表实际有值的已确认维度。"""
+    grouped = defaultdict(set)
+    for book in books:
+        for row in book.行:
+            dims = row.确认维度
+            if not dims or dims in (['组合'], ['辅助记录']):
+                continue
+            period = row.期间 or row.年份 or book.期间 or ''
+            key = (row.编码[0], period, row.编码[3])
+            for name in dims:
+                token, label = row.原列.get(name, ('', ''))
+                if 有值(token) or 有值(label):
+                    grouped[key].add(name)
+    for book in books:
+        for row in book.行:
+            dims = row.确认维度
+            if not dims or dims in (['组合'], ['辅助记录']):
+                continue
+            period = row.期间 or row.年份 or book.期间 or ''
+            row.实有维度 = tuple(sorted(grouped.get((row.编码[0], period, row.编码[3]), ())))
+
+
 def 账户规则(books, exact, overrides, roots, dimensions):
     account_names = defaultdict(set)
     known = defaultdict(set)
@@ -577,10 +650,31 @@ def 账户规则(books, exact, overrides, roots, dimensions):
             rule = ('上级科目','literal',source_title)
             basis = '保留原表科目级次'
         if not rule:
-            listed = '、'.join(sorted(dimensions.get(code,())))
-            suffix = f' 源表候选：{listed}。' if listed else ''
-            questions.append(f'科目 {code} {source_title}：现有规则无法确定该保留哪个维度。{suffix}')
-            continue
+            rows_of = [row for book in books for row in book.行 if row.编码[3]==code]
+            confirmed = [row.确认维度 for row in rows_of]
+            if confirmed and all(item is not None and item != ['组合'] for item in confirmed):
+                usable = [row for row in rows_of if row.确认维度 != ['辅助记录']]
+                groups = [set(row.实有维度 or ()) for row in usable]
+                nonempty = [group for group in groups if group]
+                single = {next(iter(group)) for group in nonempty if len(group) == 1}
+                if not usable:
+                    rule = ('辅助维度待核','维度待核')
+                    basis = '原表辅助记录'
+                elif not nonempty:
+                    rule = ('原表未列辅助','无辅助')
+                    basis = '该科目没有有值的辅助维度'
+                elif all(len(group) == 1 for group in nonempty) and len(single) == 1:
+                    dim = next(iter(single))
+                    rule = (dim, '维度:'+dim)
+                    basis = '该科目实际只有一个辅助维度'
+                else:
+                    rule = ('辅助维度待核','维度待核')
+                    basis = '多个辅助维度证据不足'
+            else:
+                listed = '、'.join(sorted(dimensions.get(code,())))
+                suffix = f' 源表候选：{listed}。' if listed else ''
+                questions.append(f'科目 {code} {source_title}：现有规则无法确定该保留哪个维度。{suffix}')
+                continue
         account_rules[code] = (*rule, basis)
         names[code] = source_title
     if questions:
@@ -656,6 +750,46 @@ def 辅助规则(books, rules, catalog, precision=2):
                 return token, title
         return '', ''
 
+    def 从原列(row, source, dims):
+        title = row.名称.get(4, '')
+        if source in ('loan', 'interest'):
+            order = ['贷款银行']
+        elif source == 5:
+            order = ['银行账号', '银行', '子科目']
+        elif source == 9:
+            order = ['银行']
+        elif source == 3:
+            order = ['部门']
+        elif source == 6:
+            order = ['产品']
+        elif source == 7:
+            order = ['项目']
+        elif source == 8:
+            if str(title).startswith(('应付', '预付')):
+                order = ['供应商', '个人', '往来', '客户']
+            elif str(title).startswith(('应收', '预收', '合同负债', '合同资产')):
+                order = ['客户', '个人', '往来', '供应商']
+            else:
+                order = ['往来', '客户', '供应商', '个人']
+        elif isinstance(source, str) and (source.startswith('维度:') or source.startswith('鼎信诺:')):
+            order = [source.split(':', 1)[1]]
+        else:
+            return None
+        for name in order:
+            if name not in dims:
+                continue
+            token, label = row.原列.get(name, ('', ''))
+            if name == '银行账号':
+                number = token or label
+                bank = row.原列.get('银行', ('', ''))[1]
+                if not (有值(number) or 有值(bank)):
+                    continue
+                shown = f'{bank} {number}' if bank and number and not 规范(bank).endswith(规范(number)) else (bank or number)
+                return number, shown
+            if 有值(token) or 有值(label):
+                return token, label
+        return None
+
     def choose(row):
         if row.辅助指定 is not None:
             return row.辅助指定
@@ -670,6 +804,29 @@ def 辅助规则(books, rules, catalog, precision=2):
             # 原辅助记录属于另一维度：本行对已选维度有明确分列字段时继续确认规则，不提前返回缺值。
             if not 分列维度(row, rules[row.编码[3]][1])[0]:
                 return '', '', f'原表辅助类型「{row.辅助记录[0]}」与科目规则不符，保留原行待核'
+        if row.确认维度 is not None and row.确认维度 not in (['组合'], ['辅助记录']):
+            dims = list(row.确认维度)
+            if not dims:
+                return '', '', ''
+            present = list(row.实有维度) if row.实有维度 is not None else dims
+            if not present:
+                return '', '', ''
+            if len(present) == 1:
+                token, name = row.原列.get(present[0], ('', ''))
+                return token, name, ''
+            picked = 从原列(row, rules[row.编码[3]][1], present)
+            if picked:
+                return picked[0], picked[1], ''
+            if rules[row.编码[3]][1] not in ('loan', 'interest'):
+                codes, names = [], []
+                for name in present:
+                    token, label = row.原列.get(name, ('', ''))
+                    if not (有值(token) or 有值(label)):
+                        continue
+                    if 有值(token):
+                        codes.append(token)
+                    names.append(label or token)
+                return '、'.join(codes), '、'.join(names), '多个辅助维度证据不足，原信息并列待核'
         rule = rules[row.编码[3]]
         dimension, source = rule[:2]
         if source=='无辅助':
@@ -702,7 +859,7 @@ def 辅助规则(books, rules, catalog, precision=2):
         if (source in (5,9) or '银行账户' in dimension or dimension=='结算账户') and 有值(row.银行账号):
             return row.银行账号,row.名称.get(5) or row.银行账号,''
         if source == 'literal':
-            return row.编码[3], rule[2], ''
+            return '', '', ''
         if source == 'year':
             return (row.年份,row.年份,'') if row.年份 else 缺项(row,'会计年度未记录','会计期间无法确认')
         if source == 'currency':
@@ -1284,20 +1441,23 @@ def main():
         print(json.dumps([(查看结构 if file.suffix.casefold() in ('.xlsx','.xlsm') else 查看旧表)(file,args.样例行数)
                           for _,file,_ in inp],ensure_ascii=False,default=str))
         return
+    if args.表头别名 or args.指定列:
+        raise 输入错误('表头别名和指定列不能代替版式方案。请把确认后的工作表、表头行和列写入版式方案。')
     layouts = 载入版式(args.版式方案,[file.name for _,file,_ in inp])
-    早查公司(inp,args,layouts)
-    overrides = 载入别名(args.表头别名)
-    assigned = 载入指定列(args.指定列)
+    早查公司(inp,layouts)
     books,supplements = [],{}
     seen = {}
     inputs = []
     for kind,file,sheet in inp:
         plan = layouts.get(file.name)
+        if not plan:
+            raise 输入错误(f'{file.name} 尚未确认工作表、表头行、列和辅助维度。脚本不会自行选择列。')
         selected_sheet = sheet or args.工作表
-        native = None if plan else 读鼎信诺(file,selected_sheet,args.表头扫描行数,args.金额小数位,overrides,assigned,args.余额期间)
-        if native is None and file.suffix.casefold() not in ('.xlsx','.xlsm'):
-            raise 输入错误(f'{file.name} 无法自动识别旧版账表。请查看原表结构，或另存为新版 Excel 后用版式方案适配。')
-        book = native or 读表(file,kind,selected_sheet,args.表头扫描行数,overrides,assigned,args.金额小数位,plan,args.公司标识,args.余额期间)
+        use_ding = plan.get('读取') == '鼎信诺' or file.suffix.casefold() not in ('.xlsx','.xlsm')
+        if use_ding:
+            book = 读鼎信诺(file,selected_sheet,args.表头扫描行数,args.金额小数位,{},{},args.余额期间,plan)
+        else:
+            book = 读表(file,kind,selected_sheet,args.表头扫描行数,{},{},args.金额小数位,plan,args.公司标识,args.余额期间)
         if kind and book.类别 != kind:
             raise 输入错误(f'{file.name} 实际识别为{book.类别}，与指定的{kind}不同。')
         if book.类别 in seen:
@@ -1357,6 +1517,7 @@ def main():
     归类无类型辅助(books)
     exact,user_rules = 载入规则(args.科目规则)
     roots = 一级科目资料(books)
+    标注实有维度(books)
     rules,names,catalog = 账户规则(books,exact,user_rules,roots,维度资料(books,supplements))
     应用辅助(books,supplements,rules,names,args.金额小数位)
     prepared = 准备输出(books,rules,names,辅助规则(books,rules,catalog,args.金额小数位),roots)

@@ -90,6 +90,9 @@ class 科目级次(unittest.TestCase):
 
     def 跑(self, files, *args):
         before = {p.name for p in self.dir.iterdir()}
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from 模拟模型确认 import 追加方案
+        args = 追加方案(files, args)
         result = subprocess.run([sys.executable,str(入口),'--输入',*map(str,files),'--输出目录',str(self.dir),*args],
                                 capture_output=True,encoding='utf-8')
         新增 = {p.name for p in self.dir.iterdir()} - before

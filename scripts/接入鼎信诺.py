@@ -12,9 +12,9 @@ from openpyxl.utils.datetime import WINDOWS_EPOCH
 from openpyxl.utils.cell import get_column_letter
 
 from 读取账表 import (
-    位置, 展开表头, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头单位, 表头年度, 表头期间, 解析科目级次,
-    行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 匹配表头, 分列数据, 余额方向, 核实分录日期, 会计年月, 累计标签, 核实累计列,
-    金额文字,
+    位置, 展开表头, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头单位, 表头年度, 确认报表期间, 解析科目级次,
+    行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 分列数据, 余额方向, 核实分录日期, 会计年月, 累计标签, _列说明,
+    金额文字, 记下确认维度, 核对跨年发生额, 记录发生额, 期间跨年,
 )
 
 
@@ -265,62 +265,58 @@ def 定位专用表头(grid, loc, aliases, assigned):
     return end,kind,columns,groups
 
 
-def 读鼎信诺(path, forced, limit, precision, extra, assigned, period_hint=None):
+def 读鼎信诺(path, forced, limit, precision, extra, assigned, period_hint=None, layout=None):
+    if not layout:
+        raise 输入错误(f'{path.name} 尚未确认工作表、表头行和列。旧表也不会按关键字选列。')
     aliases = {k:labels | extra.get('科目级次' if k=='级次' else k,set()) for k,labels in 名称映射.items()}
+    title = layout['工作表']
+    if forced and forced != title:
+        raise 输入错误(f'{path.name} 的版式方案和指定的工作表不一致。')
+    kind = layout['类型']
+    end = layout['表头末行']
+    columns = dict(layout['列'])
+    if '借方' not in columns and '账面借方' in columns:
+        columns['借方'] = columns.pop('账面借方')
+    if '贷方' not in columns and '账面贷方' in columns:
+        columns['贷方'] = columns.pop('账面贷方')
     with 打开源(path) as sheets:
-        candidates = []
-        general = []
-        for title, visibility, rows, layout, epoch in sheets:
-            if (forced and title != forced) or (not forced and visibility != 'visible'):
-                continue
-            raw = 原始预览(rows, limit)
-            tokens = {规范(value) for row in raw for value in row}
-            if not tokens & (aliases['科目编码'] | 字段['组合'] | extra.get('组合',set())):
-                continue
-            merges, formulas = layout()
-            grid = 展开表头(raw,merges)
-            hit = None
-            if (tokens & 源标记 or any(v.startswith('账面') for v in tokens)) and not tokens & 字段['组合']:
-                hit = 定位专用表头(grid, f'{path.name} / {title}',aliases,assigned)
-            if hit:
-                candidates.append((title,rows,raw,formulas,merges,epoch,hit))
-            elif len(sheets)>1 and not forced:
-                normalized = [[规范(v) for v in row] for row in grid]
-                if any(匹配表头(k,normalized,extra,limit) for k in ('序时账','余额表')):
-                    general.append(title)
-        if not candidates:
-            return None
-        if len(candidates) + len(general) > 1:
-            pages = '、'.join([item[0] for item in candidates]+general)
-            raise 输入错误(f'{path.name} 有多个可读取的工作表：{pages}。请指定工作表或分开提交。')
-        book = 转换源表(path, *candidates[0], precision,aliases,period_hint)
-        if book.类别 == '余额表' and '级次' not in book.字段 and '合并辅助' in book.字段:
-            for title, _, rows, _, _ in sheets:
-                if title == '核对明细':
-                    读取旧表级次(book,rows)
-                    break
+        chosen = next((item for item in sheets if item[0] == title), None)
+        if chosen is None:
+            raise 输入错误(f'{path.name} 的版式方案指定了找不到的工作表：{title}。')
+        _, _, rows, source_layout, epoch = chosen
+        raw = 原始预览(rows, max(limit, end))
+        if end > len(raw) or not any(有值(value) for value in raw[end-1]):
+            raise 输入错误(f'{path.name} / {title} 的表头末行 {end} 超出有效范围或为空。')
+        merges, formulas = source_layout()
+        book = 转换源表(path, title, rows, raw, formulas, merges, epoch, (end, kind, columns, None), precision, aliases, period_hint, layout)
+        appendix = layout.get('附页')
+        if appendix and book.类别 == '余额表':
+            chosen_page = next((item for item in sheets if item[0] == appendix['工作表']), None)
+            if chosen_page is None:
+                raise 输入错误(f'{path.name} 的附页找不到工作表：{appendix["工作表"]}。')
+            读取指定级次(book, chosen_page[2], appendix)
         return book
 
 
-def 读取旧表级次(book, rows):
-    iterator = iter(rows())
-    header = [规范(cell.value) for cell in next(iterator,())]
-    if not {'主表行号','科目级次'} <= set(header):
-        return
-    row_col,level_col = (header.index(field) for field in ('主表行号','科目级次'))
-    controls = {row.位置.行:row for row in book.行 if not row.辅助记录}
-    for number,cells in enumerate(iterator,2):
-        if level_col >= len(cells) or not 文本(cells[level_col].value):
+def 读取指定级次(book, rows, appendix):
+    end = appendix['表头末行']
+    row_col, level_col = appendix['列']['行号'], appendix['列']['级次']
+    page = appendix['工作表']
+    controls = {row.位置.行: row for row in book.行 if not row.辅助记录}
+    for number, cells in enumerate(rows(), 1):
+        if number <= end or row_col >= len(cells) or level_col >= len(cells) or not 文本(cells[level_col].value):
             continue
-        pos = 位置(book.文件,'核对明细',number)
-        reference = 标识(cells[row_col],pos) if row_col < len(cells) else ''
-        row = controls.get(int(reference)) if reference.isdecimal() else None
+        pos = 位置(book.文件, page, number)
+        reference = 标识(cells[row_col], pos)
+        if not reference.isdecimal():
+            continue
+        row = controls.get(int(reference))
         if row is None or row.科目级次 is not None:
             raise 输入错误(f'{pos} 的科目级次无法唯一对应原科目行。')
-        row.科目级次 = 解析科目级次(标识(cells[level_col],pos),pos)
+        row.科目级次 = 解析科目级次(标识(cells[level_col], pos), pos)
 
 
-def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision,aliases,period_hint=None):
+def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision,aliases,period_hint=None,layout=None):
     end, kind, columns, groups = hit
     is_journal = kind in ('序时账','核算项目明细表')
     is_aux = kind in 辅助表
@@ -332,14 +328,11 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
         raise 输入错误(f'{prefix} 的金额单位不是元，请确认换算口径。')
     header_code,full_name = 表头单位(raw[:end])
     company = header_code or full_name
-    period = 表头期间(tops)
-    列依据 = ''
-    if not is_journal:
-        def 可核实金额():
-            for cells in rows(min_row=end+1):
-                yield [cell.value for cell in cells]
-        列依据 = 核实累计列(grid, columns, prefix, period or period_hint or tops, 可核实金额(), precision, groups) or ''
+    period = 确认报表期间(tops, layout, prefix)
+    列依据 = '' if is_journal else f'按已确认的{_列说明(columns)}读取，未改选其他列'
     result, warnings, totals = [], [], []
+    发生额样本 = []
+    发生额 = (layout or {}).get('发生额')
     slots = ['借方','贷方'] if is_journal else ['期初','借方','贷方','期末']
     vertical = defaultdict(list)
     active = {}
@@ -469,11 +462,16 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
                 row.行类型 = '辅助明细' if row.辅助记录 else '科目汇总'
             row.期间 = 文本(value('期间')) or identifier('年')
             row.年份 = period[:4] if period and period[:4] == period[8:12] else identifier('年')
+        记下确认维度(row, layout or {}, identifier, value)
+        if not is_journal and 期间跨年(period or period_hint):
+            记录发生额(发生额样本, row, code, row.金额, [cell.value for cell in cells], 发生额, pos, precision)
         result.append(row)
     if not result and not is_aux:
         raise 输入错误(f'{prefix} 找到表头，但没有可转换的业务明细。')
     if is_journal:
         核实分录日期(result,period)
+    if not is_journal and 期间跨年(period or period_hint):
+        列依据 = 核对跨年发生额(发生额样本, 发生额, columns, prefix, precision)
     method = f'鼎信诺{kind}'
     book = 表(kind,path.name,title,end,columns,result,totals,period,warnings,method,[],len(result),标注年度=表头年度(tops),列依据=列依据)
     book.补公司全称(header_code,full_name)

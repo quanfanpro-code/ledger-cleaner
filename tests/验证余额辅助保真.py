@@ -32,6 +32,9 @@ class 余额辅助保真(unittest.TestCase):
         return path
 
     def 跑(self, files, *extra):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from 模拟模型确认 import 追加方案
+        extra = 追加方案(files, extra)
         result = subprocess.run(
             [sys.executable, str(入口), '--输入', *map(str, files), '--输出目录', str(self.目录), *extra],
             capture_output=True, encoding='utf-8')
@@ -251,10 +254,10 @@ class 余额辅助保真(unittest.TestCase):
         ])
         方案 = self.目录/'方案.json'
         方案.write_text(json.dumps({
-            '凭.xlsx': {'类型':'序时账','工作表':'Sheet','表头末行':3,
+            '凭.xlsx': {'类型':'序时账','工作表':'Sheet','表头末行':3,'辅助维度':['产品'],
                        '列':{'日期':'A','凭证号':'B','摘要':'C','科目编码':'D','科目名称':'E',
                             '借方':'F','贷方':'G','产品编码':'H','产品':'I'}},
-            '余.xlsx': {'类型':'余额表','工作表':'Sheet','表头末行':3,
+            '余.xlsx': {'类型':'余额表','工作表':'Sheet','表头末行':3,'辅助维度':['辅助记录'],
                        '列':{'科目编码':'A','科目名称':'B','期初':'C','借方':'D','贷方':'E','期末':'F',
                             '辅助维度':'G','辅助编码':'H','辅助名称':'I'}},
         }, ensure_ascii=False), encoding='utf-8')

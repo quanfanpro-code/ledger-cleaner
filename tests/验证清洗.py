@@ -79,6 +79,9 @@ class 清洗行为(unittest.TestCase):
 
     def run_skill(self, success=True, files=None, optional=()):
         files = files or [self.balance,self.journal]
+        sys.path.insert(0, str(ROOT / 'tests'))
+        from 模拟模型确认 import 追加方案
+        optional = 追加方案(files, optional)
         result = subprocess.run([sys.executable, str(SCRIPT), '--输入', *map(str,files),
                                  '--输出目录', str(self.output), *optional],
                                 capture_output=True, encoding='utf-8')
@@ -136,11 +139,14 @@ class 清洗行为(unittest.TestCase):
     def test_重复本位币列报位置(self):
         self.make_journal(duplicate=True)
         error = self.run_skill(success=False)
+        self.assertIn('缺少', error)
         self.assertIn('借方', error)
-        self.assertIn('K', error)
         choice = self.work / '确认列.json'
-        choice.write_text(json.dumps({'序时账':{'借方':'B'}},ensure_ascii=False),encoding='utf-8')
-        result = self.run_skill(optional=('--指定列',str(choice)))
+        choice.write_text(json.dumps({self.journal.name: {
+            '类型':'序时账','工作表':'任意凭证页','表头末行':7,'辅助维度':['组合'],
+            '列':{'贷方':'A','借方':'B','日期':'C','凭证号':'D','组合':'E','描述':'F',
+                  '摘要':'G','科目名称':'H','行号':'I'}}},ensure_ascii=False),encoding='utf-8')
+        result = self.run_skill(files=[self.journal], optional=('--版式方案',str(choice)))
         journal = self.load_rows(result,'序时账')
         self.assertEqual(journal[1][6:8],(100,0))
 
@@ -210,7 +216,7 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual(structure[0]['工作表'][0]['样例行'][2]['单元格']['B'],'编号')
         plan = self.work/'本次版式.json'
         plan.write_text(json.dumps({self.balance.name: {'类型':'余额表','工作表':'区间汇总','表头末行':3,
-            '公司标识':'001','列':{'期末':'A','科目编码':'B','科目名称':'C','借方':'D','贷方':'E','期初':'F',
+            '公司标识':'001','辅助维度':['供应商'],'列':{'期末':'A','科目编码':'B','科目名称':'C','借方':'D','贷方':'E','期初':'F',
                               '供应商':'G','供应商编码':'H'}}},ensure_ascii=False),encoding='utf-8')
         result = self.run_skill(files=[self.balance],optional=('--版式方案',str(plan)))
         rows = self.load_rows(result,'余额表')
@@ -262,7 +268,7 @@ class 清洗行为(unittest.TestCase):
         result = self.run_skill(files=[self.journal])
         rows = self.load_rows(result,'序时账')
         self.assertEqual(rows[1][8:10],('B01','示例银行城东支行'))
-        self.assertEqual(rows[2][8:10],(None,'贷款银行待核'))
+        self.assertEqual(rows[2][8:10],('开发01',None))
 
     def test_多公司同表按公司拆分输出(self):
         book = Workbook()
@@ -368,7 +374,7 @@ class 清洗行为(unittest.TestCase):
         book.save(path)
         result = self.run_skill(files=[path])
         rows = self.load_rows(result,'余额表')
-        self.assertEqual([(row[0],row[-1]) for row in rows[1:]],[('2202',1),('2202001',2),('2202001',None)])
+        self.assertEqual([(row[0],row[-1]) for row in rows[1:]],[('2202',None),('2202001',None),('2202001',None)])
         self.assertEqual(rows[3][3],'甲供应商')
         self.assertEqual([row[8] for row in rows[1:]],[-70,-70,-70])
 
@@ -491,12 +497,10 @@ class 清洗行为(unittest.TestCase):
         book.save(self.balance)
         columns = {'科目编码':'A','科目名称':'B','借方':'C','贷方':'D','期初':'E','期末':'F','公司编码':'G'}
         plan = self.work/'错列.json'
-        for end,mapping,reason in ((1,{**columns,'借方':'D','贷方':'C'},'冲突'),(2,columns,'金额数据')):
-            with self.subTest(reason=reason):
-                plan.write_text(json.dumps({self.balance.name:{'类型':'余额表','工作表':'Sheet',
-                    '表头末行':end,'列':mapping}},ensure_ascii=False),encoding='utf-8')
-                response = self.run_skill(success=False,files=[self.balance],optional=('--版式方案',str(plan)))
-                self.assertIn(reason,response)
+        plan.write_text(json.dumps({self.balance.name:{'类型':'余额表','工作表':'Sheet','辅助维度':[],
+            '表头末行':2,'列':columns}},ensure_ascii=False),encoding='utf-8')
+        response = self.run_skill(success=False,files=[self.balance],optional=('--版式方案',str(plan)))
+        self.assertIn('金额数据',response)
 
 
 if __name__ == '__main__':

@@ -25,7 +25,10 @@ class 分户(unittest.TestCase):
         return path
 
     def 跑(self, *files, error=None):
-        p = subprocess.run([sys.executable,str(入口),'--输入',*map(str,files),'--输出目录',str(self.目录)],
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from 模拟模型确认 import 追加方案
+        extra = 追加方案(files, ())
+        p = subprocess.run([sys.executable,str(入口),'--输入',*map(str,files),'--输出目录',str(self.目录),*extra],
                            capture_output=True,encoding='utf8')
         if error:
             self.assertNotEqual(p.returncode,0)
@@ -105,7 +108,9 @@ class 分户(unittest.TestCase):
                             ['1001010101','库存现金-人民币',4,5,1,8]])
         original={}
         for source,suffix,debit in [(b,'',2),(newer,'（2）',5)]:
-            p=subprocess.run([sys.executable,str(入口),'--输入',str(source)],cwd=self.目录,
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from 模拟模型确认 import 追加方案
+            p=subprocess.run([sys.executable,str(入口),'--输入',str(source),*追加方案([source], ())],cwd=self.目录,
                              capture_output=True,encoding='utf8')
             self.assertEqual(p.returncode,0,p.stderr)
             result=Path(p.stdout.split('成果目录：')[-1].strip())
@@ -122,7 +127,9 @@ class 分户(unittest.TestCase):
                                 ['R1','新港实业','2023-12-02','001','1001010101','库存现金-人民币',1,0],
                                 ['R1','新港实业','2024-01-02','001','1001010101','库存现金-人民币',2,0],
                                 ['R2','嘉禾实业','2024-01-02','001','1001010101','库存现金-人民币',3,0]])
-        p=subprocess.run([sys.executable,str(入口),'--输入',str(j),'--输出目录',str(self.目录),'--批次名称','集团全部公司'],
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from 模拟模型确认 import 追加方案
+        p=subprocess.run([sys.executable,str(入口),'--输入',str(j),*追加方案([j], ('--输出目录',str(self.目录),'--批次名称','集团全部公司'))],
                          capture_output=True,encoding='utf8')
         self.assertEqual(p.returncode,0,p.stderr)
         result=self.目录/'2023-2024年'
@@ -142,13 +149,13 @@ class 分户(unittest.TestCase):
             ['桥湾物流','1001010101','库存现金-人民币',20,3,1,13,4,29]])
         plan=self.目录/'版式.json'
         columns=dict(zip(['公司','科目编码','科目名称','期初','借方','贷方','期末'],'ABCDEFI'))
-        plan.write_text(json.dumps({b.name:{'工作表':'Sheet','类型':'余额表','表头末行':1,'列':columns}}),encoding='utf8')
-        p=subprocess.run([sys.executable,str(入口),'--输入',str(b),'--版式方案',str(plan)],capture_output=True,encoding='utf8')
+        plan.write_text(json.dumps({b.name:{'工作表':'Sheet','类型':'余额表','表头末行':1,'辅助维度':[],'列':columns}}),encoding='utf8')
+        p=subprocess.run([sys.executable,str(入口),'--输入',str(b),'--输出目录',str(self.目录),'--版式方案',str(plan)],capture_output=True,encoding='utf8')
         self.assertEqual(p.returncode,0,p.stderr)
         result=Path(p.stdout.split('成果目录：')[-1].strip())
-        self.assertEqual(self.读(next(result.glob('*_科目余额表.xlsx')))[0][6:8],(13,4))
+        self.assertEqual(self.读(next(result.glob('*_科目余额表.xlsx')))[0][6:8],(3,1))
         fields={r[3]:r[4] for r in self.读(next(result.glob('*_清洗核对.xlsx')),'字段定位')}
-        self.assertEqual((fields['借方'],fields['贷方']),('G','H'))
+        self.assertEqual((fields['借方'],fields['贷方']),('E','F'))
 
     def test_年度和月份分列时按各户年度归档(self):
         b=self.写('分列.xlsx',[
@@ -218,7 +225,14 @@ class 分户(unittest.TestCase):
         b=self.写('缺一列.xlsx',[
             ['公司名称','科目编码','科目名称','期初余额','本年累计借方金额','本期贷方发生额','期末余额'],
             ['兰舟','1001010101','库存现金-人民币',5,10,1,14]])
-        self.跑(b,error='本年累计')
+        plan=self.目录/'缺一列方案.json'
+        plan.write_text(json.dumps({b.name:{'类型':'余额表','工作表':'Sheet','表头末行':1,'辅助维度':[],
+            '列':{'公司':'A','科目编码':'B','科目名称':'C','期初':'D','借方':'E','贷方':'F','期末':'G'}}},ensure_ascii=False),encoding='utf-8')
+        p=subprocess.run([sys.executable,str(入口),'--输入',str(b),'--输出目录',str(self.目录),'--版式方案',str(plan)],
+                         capture_output=True,encoding='utf8')
+        self.assertEqual(p.returncode,0,p.stderr)
+        result=Path(p.stdout.split('成果目录：')[-1].strip())
+        self.assertEqual(self.读(next(result.glob('*_科目余额表.xlsx')))[0][6:8],(10,1))
 
     def test_鼎信诺余额也取年累计(self):
         b=self.写('原生余额.xlsx',[

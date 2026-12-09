@@ -35,6 +35,9 @@ class 复核(unittest.TestCase):
         return path
 
     def 跑(self, files, *args, fails=''):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from 模拟模型确认 import 追加方案
+        args = 追加方案(files, args)
         result = subprocess.run([sys.executable,str(入口),'--输入',*map(str,files),'--输出目录',str(self.dir),*args],
                                 capture_output=True,encoding='utf-8')
         if fails:
@@ -112,8 +115,11 @@ class 复核(unittest.TestCase):
     def test_外币单位和指定列(self):
         duplicate = self.写('指定',[流水+[流水[7]],['2025-1-5','01','收','1','款','1002','银行存款',50,0,99]])
         config = self.dir/'列.json'
-        config.write_text(json.dumps({'序时账':{'借方':'H'}},ensure_ascii=False),encoding='utf-8')
-        self.assertEqual(self.读(self.跑([duplicate],'--指定列',str(config)),'序时账')[0][6],50)
+        config.write_text(json.dumps({duplicate.name: {
+            '类型':'序时账','工作表':'Sheet','表头末行':3,'辅助维度':[],
+            '列':{'日期':'A','凭证号':'B','凭证类型':'C','行号':'D','摘要':'E',
+                  '科目编码':'F','科目名称':'G','借方':'H','贷方':'I'}}},ensure_ascii=False),encoding='utf-8')
+        self.assertEqual(self.读(self.跑([duplicate],'--版式方案',str(config)),'序时账')[0][6],50)
         path = self.写('单位',[['金额单位：万元'],流水,['2025-1-5','01','记','1','款','1002','银行存款',5,0]])
         self.跑([path],fails='单位')
 
