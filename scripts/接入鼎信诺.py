@@ -14,6 +14,7 @@ from openpyxl.utils.cell import get_column_letter
 from 读取账表 import (
     位置, 展开表头, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头单位, 表头年度, 表头期间, 解析科目级次,
     行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 匹配表头, 分列数据, 余额方向, 核实分录日期, 会计年月, 累计标签, 核实累计列,
+    金额文字,
 )
 
 
@@ -40,9 +41,9 @@ from 读取账表 import (
     '年': '会计年|会计年度',
     '月': '会计月|会计月份',
     '币种': '货币种类|币种',
-    '辅助维度': '核算项目类型名称|核算项目类别|核算项目类型|辅助核算类型名称|辅助类别',
-    '辅助名称': '核算项目名称|辅助项目名称|辅助核算名称',
-    '辅助编码': '核算项目编号|核算项目编码|辅助项目编码|辅助核算编码',
+    '辅助维度': '核算项目类型名称|核算项目类别|核算项目类型|辅助核算类型名称|辅助类别|核算维度类型|核算维度类型名称|辅助核算类型',
+    '辅助名称': '核算项目名称|辅助项目名称|辅助核算名称|核算维度名称',
+    '辅助编码': '核算项目编号|核算项目编码|辅助项目编码|辅助核算编码|核算维度编码',
     '合并辅助': '辅助核算信息',
 }
 名称映射 = {key: {规范(v) for v in names.split('|')} for key,names in 名称映射.items()}
@@ -168,6 +169,17 @@ def 查看旧表(path, limit):
     return {'文件': path.name, '工作表': result}
 
 
+def _唯一组列(items, loc, side):
+    if not items:
+        return None
+    best = max(priority for priority,_ in items)
+    cols = sorted({col for priority,col in items if priority == best})
+    if len(cols) != 1:
+        letters = '、'.join(get_column_letter(col+1) for col in cols)
+        raise 输入错误(f'{loc} 的{side}有多个候选列：{letters}。')
+    return cols[0]
+
+
 def 定位专用表头(grid, loc, aliases, assigned):
     headers = []
     for end, bottom in enumerate(grid, 1):
@@ -198,34 +210,46 @@ def 定位专用表头(grid, loc, aliases, assigned):
         if not {'科目编码','科目名称'} <= fields:
             continue
         has_aux = {'辅助维度','辅助名称'} <= fields
+        generic = any('核算维度' in 规范(v) for v in bottom)
+        groups = None
         if {'日期','凭证号','借方','贷方'} <= fields and (
             has_aux or '合并辅助' in fields or {规范(v) for v in bottom} & {'记账时间','凭证种类','业务说明'}
         ):
-            kind = '核算项目明细表' if has_aux else '序时账'
+            kind = '序时账' if generic else ('核算项目明细表' if has_aux else '序时账')
             used = fields - {'期初','期末','方向','末级','级次','账面借方','账面贷方'}
         elif {'期初','期末','方向'} <= fields and (
             has_aux or '账面借方' in fields or '合并辅助' in fields or {'级次','末级'} & fields
         ):
-            kind = '核算项目余额表' if has_aux else '余额表'
+            kind = '余额表' if generic else ('核算项目余额表' if has_aux else '余额表')
             if '账面借方' in fields and '账面贷方' in fields:
                 found['借方'], found['贷方'] = found['账面借方'], found['账面贷方']
+            sides = {side: list(found.get(side,())) for side in ('借方','贷方')}
+            annual_by_side = {}
             for side in ('借方','贷方'):
                 annual = [(8,col) for col,value in enumerate(bottom)
                           if any(term in 规范((str(grid[end-2][col] or '') if end>1 else '')+str(value or '')) for term in 累计标签)
                           and 规范(value) in 字段[side] and 币种表头(grid,end,col)!='原币']
+                annual_by_side[side] = annual
                 if annual:
                     found[side] = annual
             if not {'借方','贷方'} <= found.keys():
                 continue
+            annual_cols = {col for col,value in enumerate(bottom)
+                           if any(term in 规范((str(grid[end-2][col] or '') if end>1 else '')+str(value or '')) for term in 累计标签)
+                           and 币种表头(grid,end,col)!='原币'}
+            groups = {'本期':{}, '累计':{}}
+            for side in ('借方','贷方'):
+                groups['累计'][side] = _唯一组列(annual_by_side[side], loc, side)
+                groups['本期'][side] = _唯一组列([(p,c) for p,c in sides[side] if c not in annual_cols], loc, side)
             used = found.keys() - {'账面借方','账面贷方','日期','凭证号','摘要','凭证类型','行号','月'}
         else:
             continue
         score = len(used)
         columns = {f:[col for priority,col in found[f] if priority == max(found[f])[0]] for f in used}
-        headers.append((score,end,kind,columns))
+        headers.append((score,end,kind,columns,groups))
     if not headers:
         return None
-    _,end,kind,found = max(headers, key=lambda item: (item[0], -item[1]))
+    _,end,kind,found,groups = max(headers, key=lambda item: (item[0], -item[1]))
     for field,col in assigned.get(辅助表.get(kind,kind),{}).items():
         field = '级次' if field == '科目级次' else field
         if col not in found.get(field,()):
@@ -238,10 +262,10 @@ def 定位专用表头(grid, loc, aliases, assigned):
     columns = {key: choices[0] for key,choices in found.items()}
     if len(set(columns.values())) != len(columns):
         raise 输入错误(f'{loc} 表头第{end}行多个字段使用同一列。')
-    return end,kind,columns
+    return end,kind,columns,groups
 
 
-def 读鼎信诺(path, forced, limit, precision, extra, assigned):
+def 读鼎信诺(path, forced, limit, precision, extra, assigned, period_hint=None):
     aliases = {k:labels | extra.get('科目级次' if k=='级次' else k,set()) for k,labels in 名称映射.items()}
     with 打开源(path) as sheets:
         candidates = []
@@ -269,7 +293,7 @@ def 读鼎信诺(path, forced, limit, precision, extra, assigned):
         if len(candidates) + len(general) > 1:
             pages = '、'.join([item[0] for item in candidates]+general)
             raise 输入错误(f'{path.name} 有多个可读取的工作表：{pages}。请指定工作表或分开提交。')
-        book = 转换源表(path, *candidates[0], precision,aliases)
+        book = 转换源表(path, *candidates[0], precision,aliases,period_hint)
         if book.类别 == '余额表' and '级次' not in book.字段 and '合并辅助' in book.字段:
             for title, _, rows, _, _ in sheets:
                 if title == '核对明细':
@@ -296,21 +320,25 @@ def 读取旧表级次(book, rows):
         row.科目级次 = 解析科目级次(标识(cells[level_col],pos),pos)
 
 
-def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision,aliases):
-    end, kind, columns = hit
+def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision,aliases,period_hint=None):
+    end, kind, columns, groups = hit
     is_journal = kind in ('序时账','核算项目明细表')
     is_aux = kind in 辅助表
     prefix = f'{path.name} / {title}'
     tops = ' '.join(文本(v) for row in raw[:end] for v in row)
     grid = 展开表头(raw[:end],merges)
-    if not is_journal:
-        核实累计列(grid,columns,prefix)
     amount_headers = ' '.join(文本(row[col]) for row in grid for key,col in columns.items() if key in 金额字段)
     if re.search(r'单位\s*[:：]?\s*(?:人民币\s*)?[万千百]元', tops) or re.search(r'[万千百]元', amount_headers):
         raise 输入错误(f'{prefix} 的金额单位不是元，请确认换算口径。')
     header_code,full_name = 表头单位(raw[:end])
     company = header_code or full_name
     period = 表头期间(tops)
+    列依据 = ''
+    if not is_journal:
+        def 可核实金额():
+            for cells in rows(min_row=end+1):
+                yield [cell.value for cell in cells]
+        列依据 = 核实累计列(grid, columns, prefix, period or period_hint or tops, 可核实金额(), precision, groups) or ''
     result, warnings, totals = [], [], []
     slots = ['借方','贷方'] if is_journal else ['期初','借方','贷方','期末']
     vertical = defaultdict(list)
@@ -408,6 +436,10 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
                 bank = 文本(value('银行')) or aux_name
                 aux_name = bank if 规范(bank).endswith(规范(aux_code)) else f'{bank} {aux_code}'
             row.辅助记录 = (dim.strip(),aux_code,aux_name.strip())
+        elif not is_journal and not is_aux and (有值(aux_code) or 有值(aux_name)):
+            # 原表只有辅助编码、名称而缺类型：先留原值待核，交由同公司同期间同科目序时账核实。
+            row.辅助记录 = ('',aux_code,aux_name)
+            row.行类型,row.科目级次 = '待核辅助',None
         if is_journal:
             row.日期 = 日期(value('日期'),epoch,pos)
             row.类型 = 文本(value('凭证类型'))
@@ -433,7 +465,8 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
                 row.科目级次 = 解析科目级次(identifier('级次'),pos)
             if row.科目级次 == 1 or (row.科目级次 is None and re.fullmatch(r'\d{4}',code)):
                 row.一级编码, row.一级科目 = code, name
-            row.行类型 = '辅助明细' if row.辅助记录 else '科目汇总'
+            if row.行类型 != '待核辅助':
+                row.行类型 = '辅助明细' if row.辅助记录 else '科目汇总'
             row.期间 = 文本(value('期间')) or identifier('年')
             row.年份 = period[:4] if period and period[:4] == period[8:12] else identifier('年')
         result.append(row)
@@ -442,7 +475,7 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
     if is_journal:
         核实分录日期(result,period)
     method = f'鼎信诺{kind}'
-    book = 表(kind,path.name,title,end,columns,result,totals,period,warnings,method,[],len(result),标注年度=表头年度(tops))
+    book = 表(kind,path.name,title,end,columns,result,totals,period,warnings,method,[],len(result),标注年度=表头年度(tops),列依据=列依据)
     book.补公司全称(header_code,full_name)
     return book
 
@@ -477,6 +510,8 @@ def 采用维度(row, rule, title):
     if source in ('loan','interest'):
         return actual in (5,8) and any(s in name for s in ('银行','信用社','信用合作','财务公司'))
     if isinstance(source,str) and source.startswith('鼎信诺:'):
+        return 维度来源(dimension) is not None and 规范(dimension) == 规范(source.split(':',1)[1])
+    if isinstance(source,str) and source.startswith('维度:'):
         return 规范(dimension) == 规范(source.split(':',1)[1])
     if source == 8 and actual == 8:
         label = 规范(dimension)
@@ -780,7 +815,7 @@ def 整理分录(journal, extra, rules, names, chosen):
     return selected_parts
 
 
-def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen):
+def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, precision=2):
     controls, details = 分组余额(balance,extra)
     核对上级(balance,controls)
     output = []
@@ -799,14 +834,23 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen):
         if not base.末级:
             continue
         items = details.get(key,[])
-        selected = []
+        selected, unclassified = [], []
         for item in items:
             keep = 规范(item.辅助记录[0]) == chosen.get(key) and 采用维度(item,rule,names[key[1]])
             status = '余额辅助已选' if keep else ('原表未列明余额' if item.辅助记录[0] == 未列明 else '余额其他维度')
             记录(balance,status,base,item)
             if keep:
                 selected.append(item)
-        if not selected and key[1] in candidate_codes:
+            elif item.辅助记录[0] != 未列明 and 维度来源(item.辅助记录[0]) is None:
+                unclassified.append(item)
+
+        def 待核证据(item):
+            dim, code, name = item.辅助记录
+            issue = (f'原表维度「{dim or "空"}」无法归类，保留原编码 {code or "未登记"}、'
+                     f'名称 {name or "未登记"} 及 {金额文字(item.金额, precision)} 待核')
+            return replace(item,金额=(0,0,0,0),行类型='待核辅助',辅助指定=(code,name,issue))
+
+        if not selected and key[1] in candidate_codes and (extra is not None or not items):
             jparts = journal_parts.get(key,())
             opening,debit,credit,closing = base.金额
             if not period_matches or not jparts or key[0] == '本批账套':
@@ -824,6 +868,7 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen):
             base.辅助指定 = None
             if items or extra is not None:
                 balance.警示.append((base.位置,'缺少所选维度的余额明细','该科目保留汇总，不按其他维度或未知期初拆分'))
+            output.extend(待核证据(item) for item in unclassified)
             continue
         for item in selected:
             o,d,c,e = item.金额
@@ -860,10 +905,11 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen):
             if difference[0]+difference[1]-difference[2] != difference[3]:
                 issue += '；差额的期初加借减贷与期末不同，请复核源表'
             output.append(replace(base,金额=difference,行类型=未列明,辅助指定=('',未列明,issue)))
+        output.extend(待核证据(item) for item in unclassified)
     balance.行 = output
 
 
-def 应用辅助(books, supplements, rules, names):
+def 应用辅助(books, supplements, rules, names, precision=2):
     by_kind = {b.类别:b for b in books if b.补充核对 is not None}
     for book in books:
         if book.补充核对 is not None:
@@ -885,4 +931,4 @@ def 应用辅助(books, supplements, rules, names):
     chosen = 选定来源(books,supplements,rules,names)
     parts = 整理分录(journal,supplements.get('核算项目明细表'),rules,names,chosen) if journal else {}
     if balance:
-        整理余额(balance,supplements.get('核算项目余额表'),journal,parts,rules,names,chosen)
+        整理余额(balance,supplements.get('核算项目余额表'),journal,parts,rules,names,chosen,precision)
