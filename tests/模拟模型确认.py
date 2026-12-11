@@ -11,7 +11,7 @@ from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter
 
 from 读取账表 import 字段, 规范, 展开表头, 匹配表头, 读取布局, 工作表部件
-from 接入鼎信诺 import 打开源, 定位专用表头, 名称映射, 源标记, 原始预览
+from 接入专用格式 import 打开源, 定位专用表头, 名称映射, 源标记, 原始预览
 
 
 维度覆盖 = {
@@ -78,11 +78,11 @@ def 工作簿(path):
             merges, _ = 读取布局(path, parts[sheet.title])
             grid = 展开表头(raw, merges)
             tokens = {规范(value) for row in raw for value in row}
-            ding = None
+            special = None
             if (tokens & 源标记 or any(str(value or '').startswith('账面') for row in raw for value in row)) and not tokens & 字段['组合']:
-                ding = 定位专用表头(grid, f'{path.name} / {sheet.title}', 别名, {})
-            if ding:
-                end, kind, columns, _ = ding
+                special = 定位专用表头(grid, f'{path.name} / {sheet.title}', 别名, {})
+            if special:
+                end, kind, columns, _ = special
                 found.append((sheet.title, end, kind, columns, True))
                 continue
             normalized = [[规范(value) for value in row] for row in grid]
@@ -96,8 +96,8 @@ def 工作簿(path):
                 found.append((sheet.title, end, kind, columns, False))
         if len(found) != 1:
             return None
-        title, end, kind, columns, ding = found[0]
-        return 整理(title, end, kind, columns, ding)
+        title, end, kind, columns, special = found[0]
+        return 整理(title, end, kind, columns, special)
     finally:
         book.close()
 
@@ -113,11 +113,11 @@ def 旧表(path):
                 continue
             grid = 展开表头(raw, [])
             tokens = {规范(value) for row in raw for value in row}
-            ding = None
+            special = None
             if tokens & 源标记 or any(str(value or '').startswith('账面') for row in raw for value in row):
-                ding = 定位专用表头(grid, f'{path.name} / {title}', 别名, {})
-            if ding:
-                end, kind, columns, _ = ding
+                special = 定位专用表头(grid, f'{path.name} / {title}', 别名, {})
+            if special:
+                end, kind, columns, _ = special
                 found.append((title, end, kind, columns, True))
                 continue
             normalized = [[规范(value) for value in row] for row in grid]
@@ -131,12 +131,12 @@ def 旧表(path):
                 found.append((title, end, kind, columns, False))
         if len(found) != 1:
             return None
-        title, end, kind, columns, ding = found[0]
+        title, end, kind, columns, special = found[0]
         entry = 整理(title, end, kind, columns, True)
         return entry
 
 
-def 整理(title, end, kind, columns, ding):
+def 整理(title, end, kind, columns, special):
     chosen = {}
     for field, cols in columns.items():
         if isinstance(cols, int):
@@ -174,6 +174,6 @@ def 整理(title, end, kind, columns, ding):
         '辅助维度': dims,
         '列': {field: get_column_letter(col + 1) for field, col in chosen.items()},
     }
-    if ding:
-        entry['读取'] = '鼎信诺'
+    if special:
+        entry['读取'] = '专用格式'
     return entry

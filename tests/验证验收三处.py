@@ -182,7 +182,7 @@ class 验收三处(unittest.TestCase):
             ]),
         ])
         plan = self.方案({source.name: {
-            '类型': '余额表', '读取': '鼎信诺', '工作表': '主表', '表头末行': 1,
+            '类型': '余额表', '读取': '专用格式', '工作表': '主表', '表头末行': 1,
             '辅助维度': ['辅助记录'],
             '列': {'科目编码': 'A', '科目名称': 'B', '合并辅助': 'C', '方向': 'D',
                    '期初': 'E', '借方': 'F', '贷方': 'G', '期末': 'H'},
@@ -207,7 +207,7 @@ class 验收三处(unittest.TestCase):
             ]),
         ])
         plan = self.方案({source.name: {
-            '类型': '余额表', '读取': '鼎信诺', '工作表': '主表', '表头末行': 1,
+            '类型': '余额表', '读取': '专用格式', '工作表': '主表', '表头末行': 1,
             '辅助维度': ['辅助记录'],
             '列': {'科目编码': 'A', '科目名称': 'B', '合并辅助': 'C', '方向': 'D',
                    '期初': 'E', '借方': 'F', '贷方': 'G', '期末': 'H'},
@@ -250,7 +250,7 @@ class 验收三处(unittest.TestCase):
             ['2025-01-06', '002', '5001', '开发成本', 9, 0, '甲公司', None, None, 'P01', '东楼'],
         ])
         plan = self.方案({source.name: {
-            '类型': '序时账', '读取': '鼎信诺', '工作表': '明细', '表头末行': 1,
+            '类型': '序时账', '读取': '专用格式', '工作表': '明细', '表头末行': 1,
             '辅助维度': ['部门', '项目'],
             '列': {'日期': 'A', '凭证号': 'B', '科目编码': 'C', '科目名称': 'D',
                    '借方': 'E', '贷方': 'F', '公司': 'G', '部门编码': 'H', '部门': 'I',
@@ -293,7 +293,7 @@ class 验收三处(unittest.TestCase):
                    '借方': 'G', '贷方': 'H', '期末': 'I', '方向': 'J'},
         }
         groups = {'本期': {'借方': 'E', '贷方': 'F'}, '累计': {'借方': 'G', '贷方': 'H'}}
-        for mode in ('通用', '鼎信诺'):
+        for mode in ('通用', '专用格式'):
             for extra in ({}, {'发生额': groups}):
                 for flags in (('--预检',), ()):
                     with self.subTest(mode=mode, candidates=bool(extra), flags=flags):
@@ -307,7 +307,7 @@ class 验收三处(unittest.TestCase):
                             self.assertIn('本期', result.stderr)
                             self.assertIn('1 行对得上', result.stderr)
                         self.没有结果()
-        for mode in ('通用', '鼎信诺'):
+        for mode in ('通用', '专用格式'):
             confirmed = {**config, '读取': mode, '发生额': groups,
                          '列': {**config['列'], **groups['本期']}}
             rows = self.余额行(self.跑(source, self.方案({source.name: confirmed})))

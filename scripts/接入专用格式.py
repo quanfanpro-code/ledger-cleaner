@@ -1,4 +1,4 @@
-"""把鼎信诺主表、辅助明细和辅助余额转换为统一账表。"""
+"""把专用格式主表、辅助明细和辅助余额转换为统一账表。"""
 import csv
 import re
 from collections import Counter, defaultdict
@@ -265,7 +265,7 @@ def 定位专用表头(grid, loc, aliases, assigned):
     return end,kind,columns,groups
 
 
-def 读鼎信诺(path, forced, limit, precision, extra, assigned, period_hint=None, layout=None):
+def 读专用格式(path, forced, limit, precision, extra, assigned, period_hint=None, layout=None):
     if not layout:
         raise 输入错误(f'{path.name} 尚未确认工作表、表头行和列。旧表也不会按关键字选列。')
     aliases = {k:labels | extra.get('科目级次' if k=='级次' else k,set()) for k,labels in 名称映射.items()}
@@ -474,7 +474,7 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
         核实分录日期(result,period)
     if not is_journal and 期间跨年(period or period_hint):
         列依据 = 核对跨年发生额(发生额样本, 发生额, columns, prefix, precision)
-    method = f'鼎信诺{kind}'
+    method = f'专用格式{kind}'
     book = 表(kind,path.name,title,end,columns,result,totals,period,warnings,method,[],len(result),标注年度=表头年度(tops),列依据=列依据)
     book.发生额样本 = 发生额样本
     book.发生额分组 = 发生额
@@ -511,7 +511,7 @@ def 采用维度(row, rule, title):
     actual = 维度来源(dimension)
     if source in ('loan','interest'):
         return actual in (5,8) and any(s in name for s in ('银行','信用社','信用合作','财务公司'))
-    if isinstance(source,str) and source.startswith('鼎信诺:'):
+    if isinstance(source,str) and source.startswith('专用格式:'):
         return 维度来源(dimension) is not None and 规范(dimension) == 规范(source.split(':',1)[1])
     if isinstance(source,str) and source.startswith('维度:'):
         return 规范(dimension) == 规范(source.split(':',1)[1])
@@ -776,7 +776,7 @@ def 整理分录(journal, extra, rules, names, chosen):
                 if row.合同 and row.合同 != contract:
                     raise 输入错误(f'{row.位置} 对应多个借款合同，无法唯一匹配贷款行。')
                 row.合同 = contract
-        segment = 维度来源(rule[1][4:]) if isinstance(rule[1],str) and rule[1].startswith('鼎信诺:') else rule[1]
+        segment = 维度来源(rule[1][5:]) if isinstance(rule[1],str) and rule[1].startswith('专用格式:') else rule[1]
         direct = ('','')
         if isinstance(segment,int) and segment in (3,5,6,7,8,9):
             token = row.编码[segment-1]
@@ -932,7 +932,7 @@ def 应用辅助(books, supplements, rules, names, precision=2):
             by_kind[book.类别] = book
     for key, kind in 辅助表.items():
         if key in supplements and kind not in by_kind:
-            raise 输入错误(f'提供了{key}，还需提供能与它对应的鼎信诺{kind}。')
+            raise 输入错误(f'提供了{key}，还需提供能与它对应的专用格式{kind}。')
     journal,balance = by_kind.get('序时账'),by_kind.get('余额表')
     chosen = 选定来源(books,supplements,rules,names)
     parts = 整理分录(journal,supplements.get('核算项目明细表'),rules,names,chosen) if journal else {}

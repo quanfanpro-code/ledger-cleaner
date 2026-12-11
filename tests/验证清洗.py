@@ -298,7 +298,7 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual(sorted(r[-1] for r in trace[1:]),[2,2])
         self.assertTrue(list(result.glob('*_清洗核对.xlsx')))
 
-    def make_ding(self, empty_balance=False, partial_balance=False, dated=False):
+    def make_special(self, empty_balance=False, partial_balance=False, dated=False):
         journal = ['记账时间','凭证编号','凭证种类','编号','业务说明','科目编号','科目名称','借方发生额','贷方发生额']
         balance = ['科目编号','科目名称','借贷方向','是否明细科目','科目级次','账面期初数','账面借方发生额','账面贷方发生额','账面期末数']
         aux = ['核算项目类型名称','核算项目编号','核算项目名称']
@@ -336,8 +336,8 @@ class 清洗行为(unittest.TestCase):
                 csv.writer(file, delimiter='\t').writerows(rows)
         return paths
 
-    def test_鼎信诺四表按内容识别维度及金额层级(self):
-        paths = self.make_ding()
+    def test_专用格式四表按内容识别维度及金额层级(self):
+        paths = self.make_special()
         result = self.run_skill(files=paths[::-1],optional=('--余额期间','2025-01~2025-01'))
         journal = self.load_rows(result,'序时账')
         balance = self.load_rows(result,'余额表')
@@ -357,7 +357,7 @@ class 清洗行为(unittest.TestCase):
         cross = self.load_rows(result,'跨表科目差异')
         self.assertFalse(any(row[1]=='2202' for row in cross[1:]))
 
-    def test_鼎信诺旧成品按主表行号取原科目级次(self):
+    def test_专用格式旧成品按主表行号取原科目级次(self):
         book = Workbook()
         sheet = book.active
         sheet.title = '科目及辅助核算余额'
@@ -378,7 +378,7 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual(rows[3][3],'甲供应商')
         self.assertEqual([row[8] for row in rows[1:]],[-70,-70,-70])
 
-    def test_鼎信诺省略全零行并保留非零明细的上级科目(self):
+    def test_专用格式省略全零行并保留非零明细的上级科目(self):
         columns = ('科目编号','科目名称','借贷方向','是否明细科目','科目级次',
                    '账面期初数','账面借方发生额','账面贷方发生额','账面期末数')
         book = Workbook()
@@ -428,8 +428,8 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual(len(trace),2)
         self.assertIsNone(trace[1][-1])
 
-    def test_鼎信诺重复候选时禁止猜测分录归属(self):
-        paths = self.make_ding()
+    def test_专用格式重复候选时禁止猜测分录归属(self):
+        paths = self.make_special()
         with paths[0].open('a', encoding='gb18030', newline='') as f:
             csv.writer(f, delimiter='\t').writerow(
                 ['2025-01-05','0007','记','02','材料货款','220201','应付账款-货款',0,100])
@@ -440,36 +440,36 @@ class 清洗行为(unittest.TestCase):
         audit = self.load_rows(result,'辅助匹配')
         self.assertTrue(any('原表未区分分录' in r[0] and '甲供应商' in r for r in audit[1:]))
 
-    def test_鼎信诺空辅助余额只恢复已知发生额(self):
-        result = self.run_skill(files=self.make_ding(empty_balance=True),optional=('--公司标识','模拟公司'))
+    def test_专用格式空辅助余额只恢复已知发生额(self):
+        result = self.run_skill(files=self.make_special(empty_balance=True),optional=('--公司标识','模拟公司'))
         rows = self.load_rows(result,'余额表')
         self.assertIn(('220201','应付账款-货款','0001','甲供应商',0,None,0,60,-60,None,None),rows)
         self.assertIn(('220201','应付账款-货款',None,'未列明辅助项目',-25,None,0,0,-25,None,None),rows)
         logs = self.load_rows(result,'辅助匹配')
         self.assertTrue(any(row[0] == '仅分配序时账已知发生额，期初未分配' for row in logs))
 
-    def test_鼎信诺逐科目补入缺失辅助而保留其他科目的原余额(self):
-        result = self.run_skill(files=self.make_ding(partial_balance=True,dated=True),optional=('--公司标识','模拟公司'))
+    def test_专用格式逐科目补入缺失辅助而保留其他科目的原余额(self):
+        result = self.run_skill(files=self.make_special(partial_balance=True,dated=True),optional=('--公司标识','模拟公司'))
         rows = self.load_rows(result,'余额表')
         self.assertIn(('1002','银行存款','0008','示例银行00008888',5,None,100,0,105,None,None),rows)
         self.assertIn(('220201','应付账款-货款','0001','甲供应商',0,None,0,60,-60,None,None),rows)
         self.assertIn(('220201','应付账款-货款',None,'未列明辅助项目',-25,None,0,40,-65,None,None),rows)
         self.assertFalse(any(row[3] in ('采购部','乙供应商') for row in rows[1:]))
 
-    def test_鼎信诺缺辅助余额文件可用确认期间补入辅助(self):
-        paths = self.make_ding()
+    def test_专用格式缺辅助余额文件可用确认期间补入辅助(self):
+        paths = self.make_special()
         result = self.run_skill(files=paths[:3],optional=('--公司标识','模拟公司','--余额期间','2025-01~2025-01'))
         rows = self.load_rows(result,'余额表')
         self.assertIn(('220201','应付账款-货款','0002','乙供应商',0,None,0,40,-40,None,None),rows)
         self.assertIn(('220201','应付账款-货款',None,'未列明辅助项目',-25,None,0,0,-25,None,None),rows)
 
-    def test_鼎信诺原余额期间与指定冲突时报明位置(self):
-        failure = self.run_skill(False,self.make_ding(partial_balance=True,dated=True),
+    def test_专用格式原余额期间与指定冲突时报明位置(self):
+        failure = self.run_skill(False,self.make_special(partial_balance=True,dated=True),
                                  ('--公司标识','模拟公司','--余额期间','2025-02~2025-02'))
         self.assertIn('原表期间',failure)
         self.assertIn('随机文件2.xls',failure)
 
-    def test_鼎信诺新版工作簿用合并表头辨认本位币(self):
+    def test_专用格式新版工作簿用合并表头辨认本位币(self):
         book = Workbook()
         sheet = book.active
         sheet.append(['示例报表'])

@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 
 import 读取账表 as reader
 from types import SimpleNamespace
-from 接入鼎信诺 import 核对上级
+from 接入专用格式 import 核对上级
 
 位置 = reader.位置
 行 = reader.行
@@ -169,8 +169,8 @@ class 期初形态入口(unittest.TestCase):
         book.close()
         self.assertTrue(any('异常：两式均不成立' in str(row) for row in pending))
 
-    def test_通用和鼎信诺同口径(self):
-        for mode in ('通用', '鼎信诺'):
+    def test_通用和专用格式同口径(self):
+        for mode in ('通用', '专用格式'):
             with self.subTest(mode=mode):
                 source = 写余额(self, f'{mode}.xlsx', [
                     ['甲公司', '1001', '库存现金', '借', 12, 3, 1, 10, 5, 14],
@@ -319,7 +319,7 @@ def 写公式余额(name, kind):
 
 class 未计算公式发生额(unittest.TestCase):
     def test_无缓存公式两种入口预检和正式都停下(self):
-        for mode in ('通用', '鼎信诺'):
+        for mode in ('通用', '专用格式'):
             for preview in (True, False):
                 with self.subTest(mode=mode, preview=preview):
                     source = 写公式余额(f'{mode}-无缓存-{preview}.xlsx', '无缓存')
@@ -332,7 +332,7 @@ class 未计算公式发生额(unittest.TestCase):
                     self.assertFalse(list(source.parent.glob('20*年')))
 
     def test_空白非公式仍按零值(self):
-        for mode in ('通用', '鼎信诺'):
+        for mode in ('通用', '专用格式'):
             for preview in (True, False):
                 with self.subTest(mode=mode, preview=preview):
                     source = 写公式余额(f'{mode}-空白-{preview}.xlsx', '空白')
@@ -352,7 +352,7 @@ class 未计算公式发生额(unittest.TestCase):
                         self.assertTrue(any('未核实0' in str(row) for row in rows))
 
     def test_已保存公式结果不拦截(self):
-        for mode in ('通用', '鼎信诺'):
+        for mode in ('通用', '专用格式'):
             for preview in (True, False):
                 with self.subTest(mode=mode, preview=preview):
                     source = 写公式余额(f'{mode}-有缓存-{preview}.xlsx', '有缓存')

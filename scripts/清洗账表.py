@@ -20,7 +20,7 @@ except ImportError as exc:
     raise SystemExit('缺少 Excel 读写组件。请由 Agent 按技能中的安装说明补齐后再运行。') from exc
 
 from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 标识, 读表, 查看结构, 金额, 位置, 核实分录日期, 行会计期间, 金额文字, 判别期初形态, 净额毛额差额说明
-from 接入鼎信诺 import 辅助表, 核对列, 应用辅助, 标记上级, 查看旧表, 直接下级, 维度资料, 维度来源, 采用维度, 读鼎信诺, 核对上级, 汇总
+from 接入专用格式 import 辅助表, 核对列, 应用辅助, 标记上级, 查看旧表, 直接下级, 维度资料, 维度来源, 采用维度, 读专用格式, 核对上级, 汇总
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,7 +45,7 @@ def 准备参数():
     p.add_argument('--序时账工作表')
     p.add_argument('--余额表工作表')
     p.add_argument('--公司标识', help='账套未标注时使用已经确认的本批公司标识')
-    p.add_argument('--余额期间', help='鼎信诺余额表未标注期间时，使用已核实的起止月份，例如 2025-01~2025-12')
+    p.add_argument('--余额期间', help='专用格式余额表未标注期间时，使用已核实的起止月份，例如 2025-01~2025-12')
     p.add_argument('--序时期间', help='序时账未标注期间时，使用已核实的起止月份')
     p.add_argument('--输出目录', type=Path, help='年度文件夹的上层目录，默认在第一份原表旁的“账表清洗结果”内')
     p.add_argument('--批次名称', help='多公司总核对表显示的名称，默认“本批公司”')
@@ -91,7 +91,7 @@ def 载入规则(override):
         if (not isinstance(row, list) or len(row) not in (3,4) or
             not all(isinstance(v,str) and v.strip() for v in row[:2]) or
             not isinstance(row[2],(str,int)) or isinstance(row[2],bool) or
-            (row[2] not in 可选来源 and not (isinstance(row[2],str) and row[2].startswith('鼎信诺:') and 规范(row[2][4:]))) or
+            (row[2] not in 可选来源 and not (isinstance(row[2],str) and row[2].startswith('专用格式:') and 规范(row[2][5:]))) or
             (row[2] == 'literal') != (len(row) == 4) or
             (len(row) == 4 and (not isinstance(row[3],str) or not row[3].strip()))):
             raise 输入错误(f'科目 {code} 的自定义规则格式不完整，请核对科目名、维度和取值来源。')
@@ -286,8 +286,8 @@ def 载入版式(file, input_names):
         kind,title,end,fields = (entry[key] for key in ('类型','工作表','表头末行','列'))
         if not isinstance(kind,str) or kind not in 方案类型 or not isinstance(title,str) or not title.strip():
             raise 输入错误(f'{name} 的版式方案需要有效的类型和工作表名称。')
-        if entry.get('读取') not in (None,'通用','鼎信诺'):
-            raise 输入错误(f'{name} 的读取方式只能是「通用」或「鼎信诺」。')
+        if entry.get('读取') not in (None,'通用','专用格式'):
+            raise 输入错误(f'{name} 的读取方式只能是「通用」或「专用格式」。')
         if '凭证续行' in entry and (kind != '序时账' or not isinstance(entry['凭证续行'],bool)):
             raise 输入错误(f'{name} 的「凭证续行」只有序时账可用，且需要填写 true 或 false。')
         if type(end) is not int or not 1 <= end <= 10000 or not isinstance(fields,dict) or not fields.keys() <= 方案列:
@@ -458,7 +458,7 @@ def 一级科目资料(books):
     return {key:min(group) for key,group in (inferred | explicit).items() if len({规范(v) for v in group}) == 1}
 
 
-def 鼎信诺规则(title, root, general, dimensions):
+def 专用格式规则(title, root, general, dimensions):
     base = general or 补充规则(root or title)
     kind = root or title
     known = {d for d in dimensions if 维度来源(d) is not None}
@@ -479,7 +479,7 @@ def 鼎信诺规则(title, root, general, dimensions):
         return None
     if eligible:
         dim = min(eligible)
-        return (base[0] if fixed else dim), f'鼎信诺:{dim}'
+        return (base[0] if fixed else dim), f'专用格式:{dim}'
     if dimensions and not known:
         return '辅助维度待核', '维度待核'
     if base:
@@ -569,7 +569,7 @@ def 账户规则(books, exact, overrides, roots, dimensions):
     known = defaultdict(set)
     unresolved_names = {}
     待核科目 = {row.编码[3] for book in books for row in book.行 if row.行类型 == '待核辅助'}
-    ding, other, detail = set(), set(), set()
+    special, other, detail = set(), set(), set()
     composite = defaultdict(set)
     for book in books:
         for row in book.行:
@@ -581,8 +581,8 @@ def 账户规则(books, exact, overrides, roots, dimensions):
             code = row.编码[3]
             if '维度组合' in book.字段:
                 composite[code].update(row.维度项)
-            is_ding = book.补充核对 is not None
-            (ding if is_ding else other).add(code)
+            is_special = book.补充核对 is not None
+            (special if is_special else other).add(code)
             if book.类别 == '序时账' or row.末级:
                 detail.add(code)
             raw = row.名称.get(4)
@@ -616,9 +616,9 @@ def 账户规则(books, exact, overrides, roots, dimensions):
         else:
             rule = 补充规则(source_title)
             basis = '按科目名称匹配标准规则'
-            if code in ding and code not in other:
-                rule = 鼎信诺规则(source_title,roots.get(code[:4]),rule,dimensions.get(code,set()))
-                basis = '鼎信诺科目与源维度'
+            if code in special and code not in other:
+                rule = 专用格式规则(source_title,roots.get(code[:4]),rule,dimensions.get(code,set()))
+                basis = '专用格式科目与源维度'
             elif code in dimensions and not rule:
                 labels = dimensions[code]
                 可用类型 = {label for label in labels if 维度来源(label) is not None}
@@ -641,14 +641,14 @@ def 账户规则(books, exact, overrides, roots, dimensions):
                     label = next(iter(labels))
                     rule = (label,'维度:'+label)
                 else:
-                    rule = 鼎信诺规则(source_title,roots.get(code[:4]),None,set())
+                    rule = 专用格式规则(source_title,roots.get(code[:4]),None,set())
                 if not rule:
                     rule = ('辅助维度待核','维度待核') if labels else ('原表未列辅助','无辅助')
                 basis = '科目性质和原辅助维度'
         if not rule and code in 待核科目:
             rule = ('辅助维度待核','维度待核')
             basis = '原表辅助仅有编码和名称，未能按序时账唯一归类'
-        if not rule and code in ding and code not in detail:
+        if not rule and code in special and code not in detail:
             rule = ('上级科目','literal',source_title)
             basis = '保留原表科目级次'
         if not rule:
@@ -773,7 +773,7 @@ def 辅助规则(books, rules, catalog, precision=2):
                 order = ['客户', '个人', '往来', '供应商']
             else:
                 order = ['往来', '客户', '供应商', '个人']
-        elif isinstance(source, str) and (source.startswith('维度:') or source.startswith('鼎信诺:')):
+        elif isinstance(source, str) and (source.startswith('维度:') or source.startswith('专用格式:')):
             order = [source.split(':', 1)[1]]
         else:
             return None
@@ -885,7 +885,7 @@ def 辅助规则(books, rules, catalog, precision=2):
                 return 缺项(row,'贷款银行待核','同公司同合同未唯一匹配贷款银行')
             token = next(iter(codes),'')
             name = min(name for _,name in candidates)
-        elif isinstance(source,str) and source.startswith('鼎信诺:'):
+        elif isinstance(source,str) and source.startswith('专用格式:'):
             token,name = '', ''
         else:
             if source == 8 and row.往来冲突:
@@ -1462,7 +1462,7 @@ def main():
         raise 输入错误('同一文件重复提交。')
     for _,file,_ in inp:
         if file.suffix.casefold() not in ('.xlsx','.xlsm','.xls','.tsv','.txt') or not file.is_file():
-            raise 输入错误(f'需要可读的 Excel 或鼎信诺账表：{file.name}。')
+            raise 输入错误(f'需要可读的 Excel 或专用格式账表：{file.name}。')
     if args.查看结构:
         print(json.dumps([(查看结构 if file.suffix.casefold() in ('.xlsx','.xlsm') else 查看旧表)(file,args.样例行数)
                           for _,file,_ in inp],ensure_ascii=False,default=str))
@@ -1479,9 +1479,9 @@ def main():
         if not plan:
             raise 输入错误(f'{file.name} 尚未确认工作表、表头行、列和辅助维度。脚本不会自行选择列。')
         selected_sheet = sheet or args.工作表
-        use_ding = plan.get('读取') == '鼎信诺' or file.suffix.casefold() not in ('.xlsx','.xlsm')
-        if use_ding:
-            book = 读鼎信诺(file,selected_sheet,args.表头扫描行数,args.金额小数位,{},{},args.余额期间,plan)
+        use_special = plan.get('读取') == '专用格式' or file.suffix.casefold() not in ('.xlsx','.xlsm')
+        if use_special:
+            book = 读专用格式(file,selected_sheet,args.表头扫描行数,args.金额小数位,{},{},args.余额期间,plan)
         else:
             book = 读表(file,kind,selected_sheet,args.表头扫描行数,{},{},args.金额小数位,plan,args.公司标识,args.余额期间)
         if kind and book.类别 != kind:
