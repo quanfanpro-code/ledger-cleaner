@@ -14,7 +14,7 @@ from openpyxl.utils.cell import get_column_letter
 from 读取账表 import (
     位置, 展开表头, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头单位, 表头年度, 确认报表期间, 解析科目级次,
     行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 分列数据, 余额方向, 核实分录日期, 会计年月, 累计标签, _列说明,
-    金额文字, 记下确认维度, 核对跨年发生额, 记录发生额, 期间跨年,
+    金额文字, 记下确认维度, 核对跨年发生额, 记录发生额, 期间跨年, 净额毛额差额说明, 待查公式列,
 )
 
 
@@ -333,6 +333,7 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
     result, warnings, totals = [], [], []
     发生额样本 = []
     发生额 = (layout or {}).get('发生额')
+    formula_watch = 待查公式列(columns, 发生额)
     slots = ['借方','贷方'] if is_journal else ['期初','借方','贷方','期末']
     vertical = defaultdict(list)
     active = {}
@@ -366,9 +367,10 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
             cell = cell_for(key)
             return 标识(cell,pos) if cell is not None else ''
 
-        for key,col in columns.items():
-            if f'{get_column_letter(col+1)}{number}' in formulas:
-                raise 输入错误(f'{pos}「{key}」公式没有已保存的结果，请在 Excel 重新计算并保存。')
+        for col, key in formula_watch.items():
+            ref = f'{get_column_letter(col+1)}{number}'
+            if ref in formulas:
+                raise 输入错误(f'{pos} {ref}「{key}」公式没有已保存的结果，请在 Excel 重新计算并保存。')
         code = identifier('科目编码')
         if 规范(code) in aliases['科目编码']:
             for key, col in columns.items():
@@ -463,7 +465,7 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
             row.期间 = 文本(value('期间')) or identifier('年')
             row.年份 = period[:4] if period and period[:4] == period[8:12] else identifier('年')
         记下确认维度(row, layout or {}, identifier, value)
-        if not is_journal and 期间跨年(period or period_hint):
+        if not is_journal and (发生额 or 期间跨年(period or period_hint)):
             记录发生额(发生额样本, row, code, row.金额, [cell.value for cell in cells], 发生额, pos, precision)
         result.append(row)
     if not result and not is_aux:
@@ -474,6 +476,8 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
         列依据 = 核对跨年发生额(发生额样本, 发生额, columns, prefix, precision)
     method = f'鼎信诺{kind}'
     book = 表(kind,path.name,title,end,columns,result,totals,period,warnings,method,[],len(result),标注年度=表头年度(tops),列依据=列依据)
+    book.发生额样本 = 发生额样本
+    book.发生额分组 = 发生额
     book.补公司全称(header_code,full_name)
     return book
 
@@ -693,14 +697,18 @@ def 直接下级(controls):
     return children
 
 
-def 核对上级(book, controls):
+def 核对上级(book, controls, precision=2):
     by_parent = 直接下级(controls)
     for key,parent in controls.items():
-        children = by_parent.get(key,())
+        children = by_parent.get(key, ())
         if not children and not parent.末级:
             book.警示.append((parent.位置,'上级科目没有可核实的下级','余额表保留该科目的原金额，请检查源表范围'))
         elif children and 汇总(children,4) != parent.金额:
-            book.警示.append((parent.位置,'上级金额与下级汇总不同','两层金额分别留存，请核对源表的科目与期间范围'))
+            expected = 汇总(children, 4)
+            detail = 净额毛额差额说明(parent.金额, expected, precision)
+            locations = '、'.join(str(child.位置) for child in children[:3])
+            book.警示.append((parent.位置, '上级金额与下级汇总不同',
+                             f'{detail}；两层金额分别留存；直接子级位置：{locations}'))
 
 
 def 维度资料(books, supplements):
@@ -815,7 +823,7 @@ def 整理分录(journal, extra, rules, names, chosen):
 
 def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, precision=2):
     controls, details = 分组余额(balance,extra)
-    核对上级(balance,controls)
+    核对上级(balance, controls, precision)
     output = []
     by_account = defaultdict(list)
     period_matches = journal and journal.期间 and journal.期间 == balance.期间

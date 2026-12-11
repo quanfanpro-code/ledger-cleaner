@@ -19,7 +19,7 @@ try:
 except ImportError as exc:
     raise SystemExit('缺少 Excel 读写组件。请由 Agent 按技能中的安装说明补齐后再运行。') from exc
 
-from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 标识, 读表, 查看结构, 金额, 位置, 核实分录日期, 行会计期间, 金额文字
+from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 标识, 读表, 查看结构, 金额, 位置, 核实分录日期, 行会计期间, 金额文字, 判别期初形态, 净额毛额差额说明
 from 接入鼎信诺 import 辅助表, 核对列, 应用辅助, 标记上级, 查看旧表, 直接下级, 维度资料, 维度来源, 采用维度, 读鼎信诺, 核对上级, 汇总
 
 
@@ -142,7 +142,7 @@ def 核实余额期间(book):
             periods[key] = period,row.位置
 
 
-def 识别分户余额(book):
+def 识别分户余额(book, precision=2):
     """空公司行仅在同科目的公司金额能独立对回时作为集团控制数。"""
     if not book.集团控制:
         if '维度组合' not in book.字段 or any(r.科目级次 is not None for r in book.行):
@@ -193,9 +193,11 @@ def 识别分户余额(book):
                 row.科目级次 = hierarchy[key]
     for key,rows in details.items():
         if 向量合计((r.金额 for r in rows),4)!=subtotals[key].金额:
+            detail = 净额毛额差额说明(subtotals[key].金额, 向量合计((r.金额 for r in rows), 4), precision)
             if not controls:
-                raise 输入错误(f'{subtotals[key].位置} 的辅助金额与公司科目行不符，无法确认是否为汇总行。')
-            book.警示.append((subtotals[key].位置,'辅助金额未覆盖科目','科目和原辅助明细分别保留'))
+                raise 输入错误(f'{subtotals[key].位置} 的辅助金额与公司科目行不符，无法确认是否为汇总行；{detail}')
+            book.警示.append((subtotals[key].位置, '辅助金额未覆盖科目',
+                             f'科目和原辅助明细分别保留；{detail}'))
     book.行 = [r for key,parent in subtotals.items() for r in (parent,*details[key])]
 
 
@@ -1351,13 +1353,25 @@ def 写结果(args, books, supplements, rules, names, prepared):
                 detail = '、'.join(f'{kind} {counts[code][kind]} 行' for kind in 表名 if kind in counts[code])
                 print(f'  {folders[code]}：{detail}')
         sources = [*books,*supplements.values()]
-        overview = [(b.类别,b.文件,b.页,b.表头,b.期间 or '未识别',
-                     b.源行数 if b.源行数 is not None else len(b.行),
-                     len(results[b.类别]) if b.类别 in results else None) for b in sources]
+        overview = [
+            (b.类别, b.文件, b.页, b.表头, b.期间 or '未识别',
+             b.源行数 if b.源行数 is not None else len(b.行),
+             len(results[b.类别]) if b.类别 in results else None, None, None, None)
+            for b in sources
+        ]
+        for b in sources:
+            for company, effective, shape, total, annual, current, missing, evidence in b.期初核对:
+                overview.append((
+                    b.类别, b.文件, b.页, b.表头, b.期间 or '未识别', None, None,
+                    f'{company}/{effective}', shape,
+                    f'累计式{annual}/{total}；本期式{current}/{total}；未核实{missing}；{evidence}'))
         trace_columns = ['源文件','源工作表','源表行号','原分录行号','公司标识','科目编码','原账户组合','选定维度','辅助核算编码','辅助核算名称','原辅助维度','结果表行号']
         diff_cols = ['序时账借方','序时账贷方','余额表借方','余额表贷方','借方差额','贷方差额']
         sheets = [
-            ('读表结果',['表种类','源文件','工作表','识别的表头末行','会计期间','源表明细行数','输出明细行数'],overview,(),[14,36,24,19,22,17,17]),
+            ('读表结果',
+ ['表种类','源文件','工作表','识别的表头末行','会计期间','源表明细行数','输出明细行数',
+  '公司/期间','期初形态','判别依据'],
+ overview,(),[14,36,24,19,22,17,17,28,48,80]),
             ('字段定位',['表种类','源文件','工作表','字段','原表列','识别方式'],
              [(b.类别,b.文件,b.页,key,get_column_letter(col+1),
                b.识别方式 + (f'；{b.列依据}' if key in ('借方','贷方') and b.列依据 else ''))
@@ -1393,6 +1407,18 @@ def 写结果(args, books, supplements, rules, names, prepared):
             rows = list(audit['金额核对'].values)
             if len(rows) != len(checks)+1 or len(audit.sheetnames) != len(sheets):
                 raise 输入错误('核对工作簿保存后结构复核失败。')
+            read_rows = list(audit['读表结果'].values)
+            if not read_rows or tuple(read_rows[0][-3:]) != ('公司/期间', '期初形态', '判别依据'):
+                raise 输入错误('读表结果表头复核失败。')
+            expected_details = []
+            for b in sources:
+                for company, effective, shape, total, annual, current, missing, evidence in b.期初核对:
+                    expected_details.append((
+                        f'{company}/{effective}', shape,
+                        f'累计式{annual}/{total}；本期式{current}/{total}；未核实{missing}；{evidence}'))
+            actual_details = [tuple(row[-3:]) for row in read_rows[1:] if row[-3] is not None]
+            if actual_details != expected_details:
+                raise 输入错误('读表结果的期初形态回读不一致，停止交付。')
         finally:
             audit.close()
         expected = {path for path,*_ in verify}
@@ -1488,7 +1514,7 @@ def main():
             if not is_balance:
                 核实分录日期(book.行,period)
         if book.类别=='余额表' and not native:
-            识别分户余额(book)
+            识别分户余额(book, args.金额小数位)
         if book.类别 == '余额表' and (native or any(r.科目级次 is not None for r in book.行)):
             if not native and not any(r.行类型 for r in book.行):
                 graded = {(r.编码[0],r.编码[3]) for r in book.行 if r.科目级次 is not None}
@@ -1507,13 +1533,24 @@ def main():
                 book.控制合计 = 汇总((row for row in accounts if row.末级),4)
                 controls = {(r.编码[0],r.编码[3]):r for r in accounts}
                 if len(controls)==len(accounts):
-                    核对上级(book,controls)
+                    核对上级(book, controls, args.金额小数位)
         if book.类别 in 辅助表:
             supplements[book.类别] = book
         else:
             books.append(book)
     if not books:
         raise 输入错误('只识别到了核算项目表，请补充相应的序时账或科目余额表。')
+    for book in books:
+        if book.类别 != '余额表':
+            continue
+        book.期初核对 = 判别期初形态(
+            book.行, book.发生额样本, book.发生额分组, book.期间, args.金额小数位)
+        for company, effective, shape, total, annual, current, missing, evidence in book.期初核对:
+            if shape in ('异常：两式均不成立', '证据不足：存在未核实行'):
+                book.警示.append((
+                    evidence, '期初形态核对',
+                    f'{company}/{effective}：{shape}；组内{total}行，累计式{annual}行，'
+                    f'本期式{current}行，未核实{missing}行；原金额保留'))
     归类无类型辅助(books)
     exact,user_rules = 载入规则(args.科目规则)
     roots = 一级科目资料(books)
@@ -1530,6 +1567,9 @@ def main():
         for book in books:
             if book.列依据:
                 print(f'  {book.文件} 发生额列：{book.列依据}')
+            for company, effective, shape, total, annual, current, missing, evidence in book.期初核对:
+                print(f'  期初形态：{company}/{effective} {shape}；组内{total}行，'
+                      f'累计式{annual}行，本期式{current}行，未核实{missing}行')
         issues = Counter(reason for _,_,_,reason in prepared[3])
         for reason,count in issues.most_common(6):
             print(f'  {count} 条 · {reason}')
