@@ -188,7 +188,7 @@ class 验收三处(unittest.TestCase):
                    '期初': 'E', '借方': 'F', '贷方': 'G', '期末': 'H'},
         }})
         rows = self.余额行(self.跑(source, plan))
-        self.assertEqual([row[-1] for row in rows], [None, None, None])
+        self.assertEqual([row[10] for row in rows], [None, None, None])
         self.assertEqual(rows[2][3], '甲供应商')
 
     def test_指定附页和列后才读取级次(self):
@@ -214,7 +214,7 @@ class 验收三处(unittest.TestCase):
             '附页': {'工作表': '层数附页', '表头末行': 1, '列': {'行号': 'A', '级次': 'B'}},
         }})
         rows = self.余额行(self.跑(source, plan))
-        self.assertEqual([(row[0], row[-1]) for row in rows], [('2202', 1), ('220201', 2), ('220201', None)])
+        self.assertEqual([(row[0], row[10]) for row in rows], [('2202', 1), ('220201', 2), ('220201', None)])
 
     def test_按科目实际有值的维度而不是整表列数(self):
         source = self.写表('维度粒度.xlsx', [
@@ -231,17 +231,17 @@ class 验收三处(unittest.TestCase):
                    '借方': 'E', '贷方': 'F', '公司': 'G', '部门编码': 'H', '部门': 'I',
                    '项目编码': 'J', '项目': 'K'},
         }})
-        process = self.跑(source, plan)
+        rule = self.目录 / '本批规则.json'
+        rule.write_text(json.dumps({'6301':['营业外收入','项目',7]}),encoding='utf-8')
+        process = self.跑(source, plan, '--科目规则',str(rule))
         rows = {row[4]: row for row in self.序时行(process)}
         self.assertEqual(rows['5001'][8:10], ('P01', '东楼'))
         self.assertNotIn('多个', str(rows['5001'][8]) + str(rows['5001'][9]))
         self.assertEqual(rows['6602'][8:10], ('D01', '财务部'))
         self.assertEqual(rows['1601'][6:10], (4, 0, None, None))
         self.assertNotIn('运输设备', str(rows['1601'][8]) + str(rows['1601'][9]))
-        both = str(rows['6301'][8]) + str(rows['6301'][9])
-        self.assertIn('行政部', both)
-        self.assertIn('西楼', both)
-        self.assertIn('待核', process.stdout)
+        self.assertEqual(rows['6301'][8:10],('P02','西楼'))
+        self.assertEqual(rows['6301'][13:],('D02','行政部','P02','西楼'))
 
     def test_旧版只有一个部门时直接保留编码和名称(self):
         source = self.写表('旧部门.xlsx', [

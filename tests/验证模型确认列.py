@@ -211,7 +211,7 @@ class 模型确认列(unittest.TestCase):
         self.assertNotIn('A楼', str(by_code['6602'][9]))
         self.assertEqual(by_code['5001'][9], 'B楼')
 
-    def test_多个维度证据不足时并列待核(self):
+    def test_多个维度无法决定时列候选暂停(self):
         source = self.写表('并列.xlsx', [
             ['日期格', '票号', '代码', '叫法', '入', '出', '户', '柜组名', '楼盘名'],
             ['2025-01-05', '001', '6301', '营业外收入', 6, 0, '甲公司', '财务部', 'A楼'],
@@ -223,12 +223,10 @@ class 模型确认列(unittest.TestCase):
                    '借方': 'E', '贷方': 'F', '公司': 'G', '部门': 'H', '项目': 'I'},
         })
         process = self.跑(source, '--版式方案', str(plan))
-        rows = self.结果行(process, '序时账')
-        text = str(rows[0][8]) + str(rows[0][9])
-        self.assertIn('财务部', text)
-        self.assertIn('A楼', text)
-        self.assertEqual(rows[0][6], 6)
-        self.assertIn('待核', process.stdout)
+        self.assertNotEqual(process.returncode,0)
+        for label in ('6301','部门','项目'):
+            self.assertIn(label,process.stderr)
+        self.没有结果()
 
     def test_旧文本表没有方案也不扫描表头(self):
         path = self.目录 / '旧表.xls'

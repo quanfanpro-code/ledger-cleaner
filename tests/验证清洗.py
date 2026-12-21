@@ -97,7 +97,9 @@ class 清洗行为(unittest.TestCase):
         label = {'序时账':'序时账','余额表':'科目余额表'}.get(name,'清洗核对')
         path, = directory.glob(f'*_{label}.xlsx')
         book = load_workbook(path, read_only=True, data_only=True)
-        rows = list(book[name].values)
+        # 原模板的列序、金额及末列含义单独验收，右侧隐藏列见验证原始维度。
+        width = {'序时账':13,'余额表':11}.get(name)
+        rows = list(book[name].iter_rows(max_col=width, values_only=True))
         book.close()
         return rows
 

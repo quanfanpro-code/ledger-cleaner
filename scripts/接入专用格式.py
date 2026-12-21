@@ -512,7 +512,7 @@ def 采用维度(row, rule, title):
     if source in ('loan','interest'):
         return actual in (5,8) and any(s in name for s in ('银行','信用社','信用合作','财务公司'))
     if isinstance(source,str) and source.startswith('专用格式:'):
-        return 维度来源(dimension) is not None and 规范(dimension) == 规范(source.split(':',1)[1])
+        return 规范(dimension) == 规范(source.split(':',1)[1])
     if isinstance(source,str) and source.startswith('维度:'):
         return 规范(dimension) == 规范(source.split(':',1)[1])
     if source == 8 and actual == 8:
@@ -760,6 +760,7 @@ def 整理分录(journal, extra, rules, names, chosen):
         by_dim = defaultdict(list)
         for item in items:
             by_dim[规范(item.辅助记录[0])].append(item)
+        row.配套维度 = tuple(item.原辅助记录() for item in items if item is not row)
         for group in by_dim.values():
             if 汇总(group,2) != row.金额 and not 有据分拆(row.金额,group):
                 raise 输入错误(f'{row.位置} 的「{group[0].辅助记录[0]}」明细借贷额无法与原分录对应，辅助行：{group[0].位置}。')
@@ -872,7 +873,7 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, p
         if not selected:
             # 由统一写出逻辑识别原行自带的对象，科目行与辅助行分别展示。
             base.辅助指定 = None
-            if items or extra is not None:
+            if items:
                 balance.警示.append((base.位置,'缺少所选维度的余额明细','该科目保留汇总，不按其他维度或未知期初拆分'))
             output.extend(待核证据(item) for item in unclassified)
             continue

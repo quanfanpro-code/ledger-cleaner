@@ -143,6 +143,7 @@ class 行:
     借贷方向: str = ''
     辅助记录: tuple = ()
     辅助分项: tuple = ()
+    配套维度: tuple = ()
     币种: str = ''
     来源位置: tuple = ()
     名称作标识: bool = False
@@ -151,6 +152,11 @@ class 行:
     原列: dict = field(default_factory=dict)
     确认维度: list | None = None
     实有维度: tuple | None = None
+
+    def 原辅助记录(self):
+        dim,code,name = self.辅助记录
+        raw_code,raw_name = self.原列.get('辅助记录',('',''))
+        return dim or '未标明维度',raw_code or code,raw_name or name
 
 
 @dataclass
@@ -174,6 +180,7 @@ class 表:
     发生额样本: list = field(default_factory=list)
     发生额分组: dict | None = None
     期初核对: list = field(default_factory=list)
+    原始余额行: tuple = ()
 
     def 补公司全称(self,code,name):
         if not name:
@@ -1092,6 +1099,8 @@ def 记下确认维度(row, layout, identifier, textual):
         found[name] = (identifier(code_key), 文本(textual(name_key)))
     if '银行' in layout.get('列', {}) and '银行' not in found:
         found['银行'] = (identifier('银行编码'), 文本(textual('银行')))
+    if '合同编码' in layout.get('列', {}):
+        found['合同编码'] = (identifier('合同编码'),'')
     row.原列 = found
 
 

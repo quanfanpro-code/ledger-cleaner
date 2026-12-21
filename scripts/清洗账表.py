@@ -612,6 +612,11 @@ def 账户规则(books, exact, overrides, roots, dimensions):
                 questions.append(f'已指定规则的科目 {code} 名称为 {entry[0]}，源表为 {source_title}，请核对。')
                 continue
             rule = tuple(entry[1:])
+            if isinstance(rule[1],str) and rule[1].startswith('专用格式:'):
+                label = rule[1].split(':',1)[1]
+                if dimensions.get(code) and not any(规范(label)==规范(d) for d in dimensions[code]):
+                    questions.append(f'科目 {code} 的指定维度「{label}」未在原表找到，请核实科目规则。')
+                    continue
             basis = '用户确认规则' if code in overrides else '内置逐科目规则'
         else:
             rule = 补充规则(source_title)
@@ -645,6 +650,12 @@ def 账户规则(books, exact, overrides, roots, dimensions):
                 if not rule:
                     rule = ('辅助维度待核','维度待核') if labels else ('原表未列辅助','无辅助')
                 basis = '科目性质和原辅助维度'
+        candidates = dimensions.get(code,set()) | composite.get(code,set())
+        if ((not rule and code in special and code not in other and candidates)
+                or (rule and rule[1]=='维度待核' and len(candidates)>1)):
+            listed = '、'.join(sorted(candidates))
+            questions.append(f'科目 {code} {source_title}：原表辅助维度有 {listed}，无法确定保留哪个，请确认后写入科目规则。')
+            continue
         if not rule and code in 待核科目:
             rule = ('辅助维度待核','维度待核')
             basis = '原表辅助仅有编码和名称，未能按序时账唯一归类'
@@ -670,8 +681,9 @@ def 账户规则(books, exact, overrides, roots, dimensions):
                     rule = (dim, '维度:'+dim)
                     basis = '该科目实际只有一个辅助维度'
                 else:
-                    rule = ('辅助维度待核','维度待核')
-                    basis = '多个辅助维度证据不足'
+                    listed = '、'.join(sorted(set().union(*nonempty)))
+                    questions.append(f'科目 {code} {source_title}：原表辅助维度有 {listed}，请确认主维度并写入科目规则。')
+                    continue
             else:
                 listed = '、'.join(sorted(dimensions.get(code,())))
                 suffix = f' 源表候选：{listed}。' if listed else ''
@@ -777,9 +789,8 @@ def 辅助规则(books, rules, catalog, precision=2):
             order = [source.split(':', 1)[1]]
         else:
             return None
-        for name in order:
-            if name not in dims:
-                continue
+        fields = [name for name in order if name in dims]
+        for name in fields:
             token, label = row.原列.get(name, ('', ''))
             if name == '银行账号':
                 number = token or label
@@ -790,7 +801,7 @@ def 辅助规则(books, rules, catalog, precision=2):
                 return number, shown
             if 有值(token) or 有值(label):
                 return token, label
-        return None
+        return ('','') if fields and source not in ('loan','interest') else None
 
     def choose(row):
         if row.辅助指定 is not None:
@@ -818,17 +829,10 @@ def 辅助规则(books, rules, catalog, precision=2):
                 return token, name, ''
             picked = 从原列(row, rules[row.编码[3]][1], present)
             if picked:
-                return picked[0], picked[1], ''
+                issue = '' if any(picked) else '本行未填所选辅助维度，其他原始维度见隐藏列'
+                return picked[0], picked[1], issue
             if rules[row.编码[3]][1] not in ('loan', 'interest'):
-                codes, names = [], []
-                for name in present:
-                    token, label = row.原列.get(name, ('', ''))
-                    if not (有值(token) or 有值(label)):
-                        continue
-                    if 有值(token):
-                        codes.append(token)
-                    names.append(label or token)
-                return '、'.join(codes), '、'.join(names), '多个辅助维度证据不足，原信息并列待核'
+                raise 输入错误(f'{row.位置} 科目 {row.编码[3]} 无法确定主维度，请从{"、".join(present)}中确认科目规则。')
         rule = rules[row.编码[3]]
         dimension, source = rule[:2]
         if source=='无辅助':
@@ -1034,7 +1038,8 @@ def 准备输出(books, rules, names, choose, roots):
             for row in book.行:
                 # 类型无法归入任何业务维度的明细只留待核，避免辅助列为空被当成科目汇总。
                 if (row.行类型 == '辅助明细' and row.辅助记录
-                        and 有值(row.辅助记录[0]) and 维度来源(row.辅助记录[0]) is None):
+                        and 有值(row.辅助记录[0]) and 维度来源(row.辅助记录[0]) is None
+                        and not 采用维度(row,rules[row.编码[3]],names[row.编码[3]])):
                     row.行类型,row.科目级次 = '待核辅助',None
         data = []
         trace = []
@@ -1063,7 +1068,8 @@ def 准备输出(books, rules, names, choose, roots):
                 remainder = tuple(value-used for value,used in zip(movement,allocated,strict=True))
                 if any(remainder):
                     destinations.append(((company,code,'','未列明辅助项目'),by_aux,remainder))
-            elif row.行类型 != '科目汇总':
+            # 专用格式为追溯待核项目另造的零金额行不参与核对。原表有发生额的待核行仍须比较。
+            elif row.行类型 != '科目汇总' and (row.行类型 != '待核辅助' or any(movement)):
                 destinations.append((aux_key,by_aux,movement))
             for key,destination,part in destinations:
                 for i,value in enumerate(part):
@@ -1075,7 +1081,7 @@ def 准备输出(books, rules, names, choose, roots):
                     observed.add(row.银行账号)
             if kind == '序时账':
                 vouchers[(company,row.期间,row.类型,row.凭证)] += movement[0] - movement[1]
-                first_code = row.一级编码 or (code[:4] if re.fullmatch(r'\d{4,}',code) else '')
+                first_code = row.一级编码 or (code[:4] if re.fullmatch(r'\d{4,}|\d{4}(?:[.-]\d+)+',code) else '')
                 first_name = row.一级科目 or roots.get(first_code)
                 if not first_name:
                     warnings.append((kind,str(row.位置),code,'源表未提供可确认的一级科目名称'))
@@ -1160,18 +1166,95 @@ def 准备输出(books, rules, names, choose, roots):
             j,b = movements['序时账'][index],movements['余额表'][index]
             if index == 1 and same_company and same_period:
                 bank_links = 银行跨表对应(j,b,bank_accounts['序时账'],bank_accounts['余额表'])
+            if index == 1:
+                # 两边都只有科目金额时没有辅助可比。只要任一边有对象，空项也必须对账。
+                detailed = {key[:2] for source in (j,b) for key in source if any(key[2:])}
             for key in sorted(j.keys()|b.keys()):
                 jd,jc = j.get(key,(0,0))
                 bd,bc = b.get(key,(0,0))
                 if (jd,jc) == (bd,bc):
                     continue
                 company, code, *aux = key
+                if index == 1 and not any(aux) and (company,code) not in detailed:
+                    continue
                 destination.append((company,code,names[code],*aux,jd,jc,bd,bc,jd-bd,jc-bc))
         for field,i in (('跨表借方发生额',0),('跨表贷方发生额',1)):
             j = sum(v[i] for v in movements['序时账'][0].values())
             b = sum(v[i] for v in movements['余额表'][0].values())
             checks.append(('跨表',field,j,b,j-b,cross_status))
     return results,traces,checks,warnings,differences,auxiliary,bank_links,cross_status
+
+
+原始余额表头 = ['科目编码','科目名称','原始维度','辅助编码','辅助名称','期初净额','借方发生额','贷方发生额','期末净额','源文件','工作表','源行号']
+
+
+def 原始维度(row):
+    """只取原始字段和已定位到本分录的项目，不把计算所得的辅助对象倒填到来源列。"""
+    items = [(k,*pair) for k,pair in row.原列.items() if k not in ('辅助记录','合同编码')]
+    items.extend((k,*pair) for k,pair in row.维度项.items())
+    if row.原始组合:
+        parts = re.split('[.．]',row.原始组合)
+        for i,label in {2:'组合第2段',**分段名称,10:'组合第10段'}.items():
+            code,title = parts[i-1],row.名称.get(i,'')
+            if 有值(code) or 有值(title):
+                items.append((label,code if 有值(code) else '',title if 有值(title) else ''))
+    if row.辅助记录:
+        items.append(row.原辅助记录())
+    elif any(row.原列.get('辅助记录',())):
+        items.append(('未标明维度',*row.原列['辅助记录']))
+    if '合同编码' in row.原列:
+        items.append(('合同',row.原列['合同编码'][0],''))
+    items.extend(row.配套维度)
+    result = defaultdict(list)
+    for dim,code,name in items:
+        if (code or name) and (code,name) not in result[dim]:
+            result[dim].append((code,name))
+    return result
+
+
+def 汇集原始维度(source, trace):
+    """按结果行关联，汇总时只展示全部来源行一致的维度。不同表的同行号不能互配。"""
+    flat, labels, details = {}, defaultdict(dict), defaultdict(list)
+    if source.类别 == '序时账':
+        for row,item in zip(source.行,trace,strict=True):
+            dims = 原始维度(row)
+            labels[item[4]].update(dict.fromkeys(dims))
+            flat[item[-1]] = dims
+    else:
+        by_location = {}
+        for row in source.原始余额行:
+            company,code = row.编码[0],row.编码[3]
+            dims = 原始维度(row)
+            loc = (row.位置.文件,row.位置.页,row.位置.行)
+            by_location[company,*loc] = dims
+            labels[company].update(dict.fromkeys(dims))
+            for dim,pairs in dims.items():
+                for token,name in pairs:
+                    details[company].append((code,row.名称.get(4) or None,dim,token or None,name or None,*row.金额,*loc))
+        for item in trace:
+            n = item[-1]
+            if n is None:
+                continue
+            dims = by_location.get((item[4],*item[:3]),{})
+            if n not in flat:
+                flat[n] = dims
+            else:
+                flat[n] = {k:v for k,v in flat[n].items() if dims.get(k)==v}
+    order = source.行[0].确认维度 if source.行 else None
+    for company,dims in labels.items():
+        labels[company] = list(dict.fromkeys([d for d in order or () if d in dims]+list(dims)))
+    return flat, labels, details
+
+
+def 展开维度(dims, labels):
+    for label in labels:
+        pairs = dims.get(label)
+        if not pairs:
+            yield None
+            yield None
+        else:
+            for values in zip(*pairs):
+                yield '；'.join(v or '' for v in values) if any(values) else None
 
 
 def _write_book(path, sheets, precision):
@@ -1182,10 +1265,15 @@ def _write_book(path, sheets, precision):
         date_fmt = book.add_format({'num_format':'yyyy-mm-dd'})
         for name,columns,rows,num_cols,widths in sheets:
             sheet = book.add_worksheet(name)
+            if name == '原始辅助余额':
+                sheet.hide()
+            if len(columns)>16384:
+                raise 输入错误(f'{name} 的原始维度超出 Excel 列数上限。')
             sheet.freeze_panes(1,0)
             sheet.hide_gridlines(2)
             for i,width in enumerate(widths):
-                sheet.set_column(i,i,width)
+                hidden = name in 表头 and i >= len(表头[name])
+                sheet.set_column(i,i,width,None,{'hidden':True,'level':1} if hidden else {})
             for i,title in enumerate(columns):
                 sheet.write(0,i,title,header_fmt)
             for r,row in enumerate(rows,1):
@@ -1207,12 +1295,23 @@ def _write_book(path, sheets, precision):
                 sheet.autofilter(0,0,len(rows),len(columns)-1)
 
 
-def _verify_output(path, kind, expected, precision, source, company=None):
+def _verify_output(path, kind, expected, precision, source, company, columns, details):
     from datetime import datetime
     book = load_workbook(path,read_only=True,data_only=True)
     try:
-        iterator = book[kind].iter_rows(max_col=len(表头[kind]), values_only=True)
-        if list(next(iterator)) != 表头[kind]:
+        if details:
+            raw = book['原始辅助余额']
+            lines = raw.values
+            if raw.sheet_state != 'hidden' or list(next(lines)) != 原始余额表头:
+                raise 输入错误('原始辅助余额的表头或隐藏状态不符。')
+            for n,(got,wanted) in enumerate(zip(lines,details,strict=True),2):
+                actual = list(got)
+                for col in range(5,9):
+                    actual[col] = 金额(actual[col],位置(path.name,raw.title,n),col,precision)
+                if tuple(actual)!=wanted:
+                    raise 输入错误(f'原始辅助余额第{n}行回读不一致。')
+        iterator = book[kind].values
+        if list(next(iterator)) != columns:
             raise 输入错误(f'{kind} 保存后表头复核失败。')
         # 从原科目取数，用导入方看的辅助栏识别成品科目，独立于写表时生成的行。
         accounts = None
@@ -1330,11 +1429,12 @@ def 写结果(args, books, supplements, rules, names, prepared):
         for kind,data in results.items():
             widths = [14,14,20,48,16,35,17,17,22,37,17,25,22] if kind == '序时账' else [16,43,22,40,18,18,19,19,18,18,23]
             source = next(book for book in books if book.类别==kind)
+            flat,labels,details = 汇集原始维度(source,traces[kind])
             groups = {r.编码[0]:[] for r in source.行}
             order = {code:{} for code in groups}
             for number,row in enumerate(data,2):
                 code = belongs[kind][number]
-                groups[code].append(row)
+                groups[code].append((*row,*展开维度(flat[number],labels[code])))
                 order[code][number] = len(groups[code])+1
             for code,rows in groups.items():
                 year = 年度名称(years[kind,code])
@@ -1342,8 +1442,15 @@ def 写结果(args, books, supplements, rules, names, prepared):
                 target = stage/folders.get(code,'')/f'{year}_{name}_{表名[kind]}.xlsx'
                 if target.exists():
                     raise 输入错误(f'{target} 已经存在，停止写出。')
-                _write_book(target,[(kind,表头[kind],rows,金额列[kind],widths)],precision)
-                verify.append((target,kind,rows,source,code))
+                extra = [label+('·' if label.endswith(('编号','名称','编码')) else '')+suffix
+                         for label in labels[code] for suffix in ('编码','名称')]
+                columns = 表头[kind]+extra
+                sheets = [(kind,columns,rows,金额列[kind],widths+[19,34]*len(labels[code]))]
+                if details[code]:
+                    sheets.append(('原始辅助余额',原始余额表头,details[code],range(5,9),
+                                   [18,32,18,18,38,19,19,19,19,36,20,12]))
+                _write_book(target,sheets,precision)
+                verify.append((target,kind,rows,source,code,columns,details[code]))
                 counts[code][kind] = len(rows)
             # 结果表行号跟着分户文件重新编号，核对表仍指得回原表。
             traces[kind] = [(*item[:-1],order[item[4]][item[-1]]) if item[-1] else item for item in traces[kind]]
@@ -1424,8 +1531,8 @@ def 写结果(args, books, supplements, rules, names, prepared):
         expected = {path for path,*_ in verify}
         if len(expected)!=len(verify) or set(stage.rglob('*.xlsx'))!={report,*expected}:
             raise 输入错误('最终文件清单和预计分户不符，停止交付。')
-        for path,kind,data,source,code in verify:
-            _verify_output(path,kind,data,precision,source,code)
+        for path,kind,data,source,code,columns,details in verify:
+            _verify_output(path,kind,data,precision,source,code,columns,details)
         final = 发布年度目录(stage,batch_year)
     except Exception as exc:
         raise 输入错误(f'结果尚未通过交付。现场文件保留在：{stage}。原因：{exc}') from exc
@@ -1551,6 +1658,11 @@ def main():
                     evidence, '期初形态核对',
                     f'{company}/{effective}：{shape}；组内{total}行，累计式{annual}行，'
                     f'本期式{current}行，未核实{missing}行；原金额保留'))
+    for book in books:
+        if book.类别=='余额表':
+            # 在筛选、补录或归并前保存原始行，避免将生成的差额当成原表项目。
+            extra = supplements.get('核算项目余额表')
+            book.原始余额行 = tuple(book.行) + (tuple(extra.行) if extra else ())
     归类无类型辅助(books)
     exact,user_rules = 载入规则(args.科目规则)
     roots = 一级科目资料(books)
@@ -1562,7 +1674,7 @@ def main():
         print(f'{book.文件} → {book.类别}，工作表「{book.页}」，表头至第{book.表头}行，{len(book.行)}条。')
     for book in books:
         print(f'{book.文件} → {book.类别}，工作表「{book.页}」，表头至第{book.表头}行，{len(book.行)}条。')
-    print(f'科目 {len(rules)} 项。待核记录 {len(prepared[3])} 条。跨表科目差异 {len(prepared[4])} 项。{prepared[-1]}。')
+    print(f'科目 {len(rules)} 项。待核记录 {len(prepared[3])} 条。跨表科目差异 {len(prepared[4])} 项。跨表辅助差异 {len(prepared[5])} 项。{prepared[-1]}。')
     if args.预检:
         for book in books:
             if book.列依据:

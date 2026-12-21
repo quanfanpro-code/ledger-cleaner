@@ -89,7 +89,11 @@ class 分户(unittest.TestCase):
             name = label.split(' ',1)[1]
             rows = self.读(res/label/f'年度未注明_{name}_科目余额表.xlsx')
             self.assertCountEqual([(r[3],r[6]) for r in rows],[(None,total),(customer,total)])
-            self.assertEqual(self.读(res/label/f'2026年_{name}_序时账.xlsx')[0][9],customer)
+            journal=self.读(res/label/f'2026年_{name}_序时账.xlsx')[0]
+            self.assertEqual(journal[9],customer)
+            self.assertEqual(journal[13:],(None,customer))
+            raw=self.读(res/label/f'年度未注明_{name}_科目余额表.xlsx','原始辅助余额')
+            self.assertEqual([(r[4],r[6]) for r in raw],[(customer,total)])
         report, = res.glob('*_本批公司_清洗核对.xlsx')
         self.assertEqual(len(self.读(report,'集团控制数')),1)
 
