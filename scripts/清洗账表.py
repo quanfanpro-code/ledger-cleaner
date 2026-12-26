@@ -829,7 +829,7 @@ def 辅助规则(books, rules, catalog, precision=2):
                 return token, name, ''
             picked = 从原列(row, rules[row.编码[3]][1], present)
             if picked:
-                issue = '' if any(picked) else '本行未填所选辅助维度，其他原始维度见隐藏列'
+                issue = '' if any(picked) else '本行未填所选辅助维度，其他原始维度见右侧维度列'
                 return picked[0], picked[1], issue
             if rules[row.编码[3]][1] not in ('loan', 'interest'):
                 raise 输入错误(f'{row.位置} 科目 {row.编码[3]} 无法确定主维度，请从{"、".join(present)}中确认科目规则。')
@@ -1272,8 +1272,7 @@ def _write_book(path, sheets, precision):
             sheet.freeze_panes(1,0)
             sheet.hide_gridlines(2)
             for i,width in enumerate(widths):
-                hidden = name in 表头 and i >= len(表头[name])
-                sheet.set_column(i,i,width,None,{'hidden':True,'level':1} if hidden else {})
+                sheet.set_column(i,i,width)
             for i,title in enumerate(columns):
                 sheet.write(0,i,title,header_fmt)
             for r,row in enumerate(rows,1):

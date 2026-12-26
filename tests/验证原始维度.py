@@ -60,7 +60,7 @@ class 原始维度(unittest.TestCase):
             header=rows[0]
             self.assertGreater(len(header),n)
             for i in range(n+1,len(header)+1):
-                self.assertTrue(any(c.hidden and c.min<=i<=c.max for c in sheet.column_dimensions.values()))
+                self.assertFalse(any(c.hidden and c.min<=i<=c.max for c in sheet.column_dimensions.values()))
             if kind=='序时账':
                 self.assertEqual(len(rows),3)
                 self.assertEqual(rows[2][header.index('供应商编码')],'0001；0002')
