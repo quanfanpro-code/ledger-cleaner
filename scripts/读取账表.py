@@ -216,6 +216,29 @@ def 工作表部件(path):
 
 
 def 读取布局(path, part):
+    # 普通工作表按1MiB块扫描原始字节，无合并、公式、非UTF-8声明、NUL或DTD等标志时直接返回空布局。
+    flags = (b'<mergeCell', b':mergeCell', b'<f', b':f', b'\x00', b'<!')
+    uncertain = False
+    with ZipFile(path) as archive, archive.open(part) as stream:
+        tail = b''
+        head = True
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            data = tail + chunk
+            if head:
+                head = False
+                match = re.search(rb'encoding\s*=\s*["\']([^"\']+)["\']', data[:512])
+                if match and match.group(1).strip().lower() not in (b'utf-8', b'utf8'):
+                    uncertain = True
+                    break
+            if any(flag in data for flag in flags):
+                uncertain = True
+                break
+            tail = data[-64:]
+    if not uncertain:
+        return [], set()
     merges, empty_formulas = [], set()
     with ZipFile(path) as archive, archive.open(part) as stream:
         parents = []

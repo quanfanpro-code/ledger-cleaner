@@ -1108,7 +1108,8 @@ def 区分科目与辅助(book,rules,choose):
     book.行 = expanded
 
 
-def 准备输出(books, rules, names, choose, roots):
+def 准备输出(books, rules, names, choose, roots, 取=None):
+    取 = 取 or 本批维度(books)
     results, traces, checks, warnings = {}, {}, [], []
     专用代码 = {row.编码[3] for book in books if getattr(book,'补充核对',None) is not None for row in book.行}
     for book in books:
@@ -1186,7 +1187,7 @@ def 准备输出(books, rules, names, choose, roots):
                 trace_label = (picked[0] if picked and picked[0] != '待判断'
                                else rules.get((company,code),rules[code])[0])
                 trace_label = getattr(row, '选定标签', None) or trace_label
-                if kind == '序时账' and not row.行类型 and not (aux or aux_name) and not 原始维度(row):
+                if kind == '序时账' and not row.行类型 and not (aux or aux_name) and not 取(row):
                     trace_label = None
                 elif len(row.维度项) == 1 and next(iter(row.维度项)) in ('银行账户','银行账号'):
                     trace_label = next(iter(row.维度项))
@@ -1254,19 +1255,42 @@ def 原始维度(row):
     return result
 
 
-def 汇集原始维度(source, trace):
+def 本批维度(books):
+    """限定本批缓存普通行的原始维度；专用表、后来转为补充核对的表及新增拆分行实时取。"""
+    归属 = {id(row): book for book in books if getattr(book,'补充核对',None) is None for row in book.行}
+    缓存 = {}
+
+    def 取(row):
+        key = id(row)
+        book = 归属.get(key)
+        if book is None or getattr(book,'补充核对',None) is not None:
+            return 原始维度(row)
+        hit = 缓存.get(key)
+        if hit is not None and hit[0] is row:
+            return hit[1]
+        value = 原始维度(row)
+        缓存[key] = (row,value)
+        return value
+
+    # 本批复用完毕后调用即可释放缓存，避免额外占用内存。
+    取.释放 = 缓存.clear
+    return 取
+
+
+def 汇集原始维度(source, trace, 取=None):
     """按结果行关联，汇总时只展示全部来源行一致的维度。不同表的同行号不能互配。"""
+    取 = 取 or 原始维度
     flat, labels, details = {}, defaultdict(dict), defaultdict(list)
     if source.类别 == '序时账':
         for row,item in zip(source.行,trace,strict=True):
-            dims = 原始维度(row)
+            dims = 取(row)
             labels[item[4]].update(dict.fromkeys(dims))
             flat[item[-1]] = dims
     else:
         by_location = {}
         for row in source.原始余额行:
             company,code = row.编码[0],row.编码[3]
-            dims = 原始维度(row)
+            dims = 取(row)
             loc = (row.位置.文件,row.位置.页,row.位置.行)
             by_location[company,*loc] = dims
             labels[company].update(dict.fromkeys(dims))
@@ -1299,10 +1323,26 @@ def 展开维度(dims, labels):
                 yield '；'.join(v or '' for v in values) if any(values) else None
 
 
+def 写出文件组(任务, precision, 并行=False):
+    from concurrent.futures import ProcessPoolExecutor
+    if 并行 and len(任务) > 1:
+        主表 = 任务[:-1]
+        最大 = max(range(len(主表)), key=lambda i: sum(len(s[1]) * len(s[2]) for s in 主表[i][1]))
+        path, sheets = 主表[最大]
+        with ProcessPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(_write_book, path, sheets, precision)
+            for i, (item_path, item_sheets) in enumerate(任务):
+                if i != 最大:
+                    _write_book(item_path, item_sheets, precision)
+            future.result()
+    else:
+        for path, sheets in 任务:
+            _write_book(path, sheets, precision)
+
+
 def _write_book(path, sheets, precision):
     opts = {'constant_memory':True,'strings_to_formulas':False,'strings_to_urls':False,'strings_to_numbers':False}
     with xlsxwriter.Workbook(path,opts) as book:
-        header_fmt = book.add_format({'bold':True,'font_color':'white','bg_color':'#174D6C'})
         amount_fmt = book.add_format({'num_format':'#,##0' + ('.'+'0'*precision if precision else '')})
         date_fmt = book.add_format({'num_format':'yyyy-mm-dd'})
         for name,columns,rows,num_cols,widths in sheets:
@@ -1311,34 +1351,71 @@ def _write_book(path, sheets, precision):
                 sheet.hide()
             if len(columns)>16384:
                 raise 输入错误(f'{name} 的原始维度超出 Excel 列数上限。')
-            sheet.freeze_panes(1,0)
-            sheet.hide_gridlines(2)
-            for i,width in enumerate(widths):
-                sheet.set_column(i,i,width)
+            write_string = sheet.write_string
             for i,title in enumerate(columns):
-                sheet.write(0,i,title,header_fmt)
+                if write_string(0,i,title) != 0:
+                    raise 输入错误(f'{name} 表头超出Excel单元格允许长度。')
+            金额列 = set(num_cols)
             for r,row in enumerate(rows,1):
                 if r >= 1048576:
                     raise 输入错误(f'{name} 的结果超过 Excel 单张表可容纳的行数。')
                 for c,value in enumerate(row):
-                    if value is None:
+                    if value is None or value == '':
                         continue
-                    if c in num_cols:
+                    if c in 金额列:
                         if abs(value) >= 10**15:
                             raise 输入错误(f'{name} 第{r+1}行金额超过 Excel 可安全回读的精度。')
                         sheet.write_number(r,c,value/(10**precision),amount_fmt)
                     elif isinstance(value,date):
                         sheet.write_datetime(r,c,value,date_fmt)
                     else:
-                        if sheet.write(r,c,value) != 0:
+                        if (write_string if isinstance(value,str) else sheet.write)(r,c,value) != 0:
                             raise 输入错误(f'{name} 第{r+1}行的值超出Excel单元格允许长度。')
-            if rows:
-                sheet.autofilter(0,0,len(rows),len(columns)-1)
+
+
+class _Calamine回读表:
+    def __init__(self, sheet, title, hidden):
+        self._sheet = sheet
+        self.title = title
+        self.sheet_state = 'hidden' if hidden else 'visible'
+
+    @property
+    def values(self):
+        if self._sheet.start != (0,0):
+            raise ValueError(f'{self.title} 数据起始行列不是(0,0)。')
+        for row in self._sheet.iter_rows():
+            yield [None if v == '' else v for v in row]
+
+
+class _Calamine回读书:
+    def __init__(self, calamine, path):
+        self._book = calamine.CalamineWorkbook.from_path(str(path))
+        hidden_enum = calamine.SheetVisibleEnum.Hidden
+        self._sheets = {m.name:(m.name,m.visible == hidden_enum) for m in self._book.sheets_metadata}
+
+    def __getitem__(self, name):
+        title,hidden = self._sheets[name]
+        return _Calamine回读表(self._book.get_sheet_by_name(title),title,hidden)
+
+    def close(self):
+        self._book.close()
+
+
+def _回读工作簿(path):
+    try:
+        import python_calamine
+    except ImportError:
+        return load_workbook(path,read_only=True,data_only=True)
+    try:
+        return _Calamine回读书(python_calamine,path)
+    except Exception:
+        # 仅在未安装或格式不支持打不开时回退；建好后真实不一致照常报错，不回退。
+        return load_workbook(path,read_only=True,data_only=True)
 
 
 def _verify_output(path, kind, expected, precision, source, company, columns, details):
     from datetime import datetime
-    book = load_workbook(path,read_only=True,data_only=True)
+    book = _回读工作簿(path)
     try:
         if details:
             raw = book['原始辅助余额']
@@ -1448,7 +1525,8 @@ def 发布年度目录(stage,year):
             index += 1
 
 
-def 写结果(args, books, supplements, rules, names, prepared):
+def 写结果(args, books, supplements, rules, names, prepared, 取=None):
+    取 = 取 or 本批维度(books)
     results,traces,checks,warnings = prepared
     output_dir = args.输出目录.resolve()
     output_dir.mkdir(parents=True,exist_ok=True)
@@ -1475,6 +1553,7 @@ def 写结果(args, books, supplements, rules, names, prepared):
         folders,counts = {},defaultdict(dict)
         reserved = {report.name.casefold()}
         verify = []
+        任务 = []
         for code in companies if split else ():
             name = company_names.get(code)
             base = 安全名称(f'{code} {name}' if name and name!=code else code,60)
@@ -1488,7 +1567,7 @@ def 写结果(args, books, supplements, rules, names, prepared):
         for kind,data in results.items():
             widths = [14,14,20,48,16,35,17,17,22,37,17,25,22] if kind == '序时账' else [16,43,22,40,18,18,19,19,18,18,23]
             source = next(book for book in books if book.类别==kind)
-            flat,labels,details = 汇集原始维度(source,traces[kind])
+            flat,labels,details = 汇集原始维度(source,traces[kind],取)
             groups = {r.编码[0]:[] for r in source.行}
             order = {code:{} for code in groups}
             for number,row in enumerate(data,2):
@@ -1508,11 +1587,14 @@ def 写结果(args, books, supplements, rules, names, prepared):
                 if details[code]:
                     sheets.append(('原始辅助余额',原始余额表头,details[code],range(5,9),
                                    [18,32,18,18,38,19,19,19,19,36,20,12]))
-                _write_book(target,sheets,precision)
+                任务.append((target, sheets))
                 verify.append((target,kind,rows,source,code,columns,details[code]))
                 counts[code][kind] = len(rows)
             # 结果表行号跟着分户文件重新编号，核对表仍指得回原表。
             traces[kind] = [(*item[:-1],order[item[4]][item[-1]]) if item[-1] else item for item in traces[kind]]
+        释放 = getattr(取,'释放',None)
+        if 释放 is not None:
+            释放()
         if split:
             print(f'按公司拆分为 {len(companies)} 个目录：')
             for code in companies:
@@ -1558,7 +1640,14 @@ def 写结果(args, books, supplements, rules, names, prepared):
                           controls,range(2,6),[50,18,20,20,20,20]))
         for kind,trace in traces.items():
             sheets.append((kind+'来源',trace_columns,trace,(),[34,25,15,15,16,16,48,26,20,38,55,17]))
-        _write_book(report,sheets,precision)
+        import multiprocessing
+        任务.append((report, sheets))
+        main_file = getattr(sys.modules.get('__main__'), '__file__', None)
+        并行 = (sum(sum(len(s[1]) * len(s[2]) for s in book_sheets) >= 100000
+                    for _, book_sheets in 任务) >= 2
+                and not multiprocessing.current_process().daemon
+                and bool(main_file) and Path(main_file).is_file())
+        写出文件组(任务, precision, 并行)
         reading = monotonic()
         audit = load_workbook(report,read_only=True,data_only=True)
         try:
@@ -1753,13 +1842,15 @@ def main():
             raise 输入错误('输入或规则发生变更，未出表。')
     analyzed = monotonic()
     # 应用辅助可能拆行、补零金额待核行或改写行类型，先保存原始维度快照。
-    原始快照 = 辅助复核.保存快照(books,rules,原始维度,维度来源)
+    取 = 本批维度(books)
+    原始快照 = 辅助复核.保存快照(books,rules,取,维度来源)
     应用辅助(books,supplements,rules,names,args.金额小数位)
     choose = 辅助规则(books,rules,catalog,args.金额小数位,args.可复核版)
-    prepared = 准备输出(books,rules,names,choose,roots)
+    prepared = 准备输出(books,rules,names,choose,roots,取)
     辅助复核.关联实取角色(原始快照,prepared[1],rules,维度来源)
     主辅助异常 = 辅助复核.主辅助异常核查(原始快照,维度来源)
     prepared[3].extend(辅助复核.主辅助异常警示(主辅助异常))
+    原始快照.clear()
     print(f'清洗及勾稽 {monotonic()-analyzed:.2f} 秒。')
     for book in supplements.values():
         print(f'{book.文件} → {book.类别}，工作表「{book.页}」，表头至第{book.表头}行，{len(book.行)}条。')
@@ -1784,7 +1875,7 @@ def main():
             print(f'  {key} {field}：{a/unit:,.{args.金额小数位}f} / {b/unit:,.{args.金额小数位}f}，差额 {diff/unit:,.{args.金额小数位}f}')
         print('预检通过，已知缺值按规则留痕，本次没有生成结果文件。')
     else:
-        final = 写结果(args,books,supplements,rules,names,prepared)
+        final = 写结果(args,books,supplements,rules,names,prepared,取)
         print('独立复核已通过，原始分录和余额表按输入类型核对。')
         if args.判断目录 and not args.可复核版:
             写资料(args.判断目录,'已验证方案.json',已验证方案(templates,items,rules))
