@@ -388,8 +388,7 @@ class 逐行选择测试(unittest.TestCase):
         self.assertTrue(来源)
         self.assertTrue(all(r[7] is None for r in 来源), f'无实际维度来源标签应为空：{来源}')
         待核 = self.结果('清洗核对', '待核记录')[1:]
-        self.assertEqual([(r[2],r[3]) for r in 待核 if str(r[2]) in codes], [('4103010101','源表未提供可确认的一级科目名称')])
-        self.assertEqual(len(待核), 1)
+        self.assertEqual(待核, [])
 
 
     def test_专用余额客商优先与部门真实来源标签(self):

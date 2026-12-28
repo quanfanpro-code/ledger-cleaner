@@ -1,4 +1,4 @@
-"""独立核查主表、原始维度和差异的边界。"""
+"""独立核查主表、原始维度、金额和待核的边界。"""
 import sys
 import unittest
 from pathlib import Path
@@ -13,7 +13,7 @@ from 读取账表 import 行, 表, 位置
 
 
 class 原始维度(unittest.TestCase):
-    def test_数字分段与空辅助差额(self):
+    def test_数字分段保留原值金额且无待核(self):
         def 来源(kind, data):
             return 表(kind,kind,'明细',1,{},data,[],'2025-01',[],'分列')
         def 一行(code,amt,aux=''):
@@ -23,17 +23,28 @@ class 原始维度(unittest.TestCase):
         j = 来源('序时账',[一行('220201',(0,20)),一行('2202.02',(0,30))])
         b = 来源('余额表',[一行('220201',(0,0,20,-20),'甲厂'),一行('2202.02',(0,0,30,-30))])
         rules = {c:('往来',8) for c in ('220201','2202.02')}
-        res = 准备输出([j,b],rules,dict.fromkeys(rules,'货款'),lambda r:r.辅助指定,{'2202':'应付账款'})
-        self.assertEqual([r[10:12] for r in res[0]['序时账']],[('2202','应付账款')]*2)
-        self.assertEqual({(r[1],r[3],r[-1]) for r in res[5]},{('220201','',20),('220201','甲厂',-20)})
+        results,traces,checks,warnings = 准备输出([j,b],rules,dict.fromkeys(rules,'货款'),lambda r:r.辅助指定,{'2202':'应付账款'})
+        self.assertEqual([r[10:12] for r in results['序时账']],[('2202','应付账款')]*2)
+        self.assertEqual([t[5] for t in traces['序时账']],['220201','2202.02'])
+        self.assertEqual([(r[4],r[6],r[7]) for r in results['序时账']],[('220201',0,20),('2202.02',0,30)])
+        self.assertEqual([(r[2],r[4],r[6],r[7],r[8]) for r in results['余额表']],
+                         [('甲厂',0,0,20,-20),(None,0,0,30,-30)])
+        self.assertTrue(checks)
+        self.assertTrue(all(c[2]==c[3] and c[4]==0 for c in checks))
+        self.assertEqual(warnings,[])
 
     def test_不能跳过有金额的待核对象(self):
         j = 行(位置('序时账','明细',2),('甲','','','1122'),{4:'应收账款'},(30,0))
         b = 行(位置('余额表','明细',2),j.编码,j.名称,(0,30,0,30),行类型='待核辅助',辅助记录=('','01','甲厂'))
         books=[表(kind,kind,'明细',1,{},[row],[],'2025-01',[],'分列') for kind,row in [('序时账',j),('余额表',b)]]
-        res = 准备输出(books,{'1122':('往来',8)},{'1122':'应收账款'},
+        results,traces,checks,warnings = 准备输出(books,{'1122':('往来',8)},{'1122':'应收账款'},
                        lambda r: ('01','甲厂','待核') if r is b else ('','',''),{'1122':'应收账款'})
-        self.assertEqual({(r[3],r[-2]) for r in res[5]},{('01',-30),('',30)})
+        self.assertEqual([(t[8],t[9]) for t in traces['余额表']],[('01','甲厂')])
+        self.assertEqual([(r[2],r[3],r[6],r[7],r[8]) for r in results['余额表']],[('01','甲厂',30,0,30)])
+        self.assertEqual([r[6:8] for r in results['序时账']],[(30,0)])
+        self.assertTrue(checks)
+        self.assertTrue(all(c[2]==c[3] and c[4]==0 for c in checks))
+        self.assertTrue(any(w[0]=='余额表' and w[2]=='1122' and w[3]=='待核' for w in warnings))
 
     def test_专用多维度与空年度规则(self):
         from 清洗账表 import 账户规则, 输入错误

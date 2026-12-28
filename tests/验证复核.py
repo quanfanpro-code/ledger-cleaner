@@ -109,7 +109,9 @@ class 复核(unittest.TestCase):
         b = self.写('乙',[余额,line,['合计',None,'贷',None,None,0,0,30,30]])
         a = self.写('丙',[[*余额,*辅助],[*line[:7],8,8,'供应商','A','甲商'],[*line[:7],12,12,'供应商','A','甲商']])
         out = self.跑([b,a])
-        self.assertTrue(any('合计' in str(r) for r in self.读(out,'待核记录')))
+        self.assertFalse(any('合计' in str(r) for r in self.读(out,'待核记录')))
+        self.assertEqual([(r[7],r[10]) for r in self.读(out,'余额表')],[(20,1),(20,None)])
+        self.assertIn(('余额表','贷方发生额',20,20,0),[r[:5] for r in self.读(out,'金额核对')])
         self.assertEqual([r[-1] for r in self.读(out,'余额表来源') if r[0]==a.name],[3,3])
 
     def test_外币单位和指定列(self):

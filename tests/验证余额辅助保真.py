@@ -74,7 +74,7 @@ class 余额辅助保真(unittest.TestCase):
         self.assertEqual(汇总[0][6], 100)
         self.assertEqual({(r[2],r[3],r[6]) for r in 明细 if any(r[2:4])},
                          {('C01','A材料',40),('C02','B材料',60)})
-        self.assertFalse([r for r in self.读(out,'跨表科目差异') if r[1]=='1405'])
+        self.assertTrue(any(r[5]=='1405' for r in self.读(out,'余额表来源')))
         self.assertFalse([r for r in self.读(out,'待核记录') if r[2]=='1405'])
 
     def test_普通分列保留汇总和多种辅助类型(self):
@@ -123,8 +123,8 @@ class 余额辅助保真(unittest.TestCase):
         self.assertEqual({(r[2],r[3],r[6]) for r in 余行},
                          {('R-7','甲材料',40),('R-9','乙材料',60)})
         self.assertFalse([r for r in self.读(out,'待核记录') if r[2]=='1405'])
-        self.assertFalse([r for r in self.读(out,'跨表科目差异') if r[1]=='1405'])
-        self.assertFalse([r for r in self.读(out,'跨表辅助差异') if r[1]=='1405'])
+        self.assertTrue(any(r[5]=='1405' for r in self.读(out,'序时账来源')))
+        self.assertTrue(any(r[5]=='1405' for r in self.读(out,'余额表来源')))
 
     def test_无类型辅助按序时账编码名称唯一归类(self):
         凭 = self.写('凭', [
@@ -272,8 +272,8 @@ class 余额辅助保真(unittest.TestCase):
         self.assertEqual({(r[2],r[3],r[6]) for r in 余行},
                          {('R-7','甲材料',40),('R-9','乙材料',60)})
         self.assertFalse([r for r in self.读(out,'待核记录') if r[2]=='1405'])
-        self.assertFalse([r for r in self.读(out,'跨表科目差异') if r[1]=='1405'])
-        self.assertFalse([r for r in self.读(out,'跨表辅助差异') if r[1]=='1405'])
+        self.assertTrue(any(r[5]=='1405' for r in self.读(out,'序时账来源')))
+        self.assertTrue(any(r[5]=='1405' for r in self.读(out,'余额表来源')))
 
 
 if __name__ == '__main__':

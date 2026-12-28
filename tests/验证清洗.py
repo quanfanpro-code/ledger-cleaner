@@ -292,11 +292,12 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual(journal_rows[3][4:7],('001','1002010101','001.0.0.1002010101.00005.0.0.001.B01.0'))
         self.assertEqual(balance_rows[1][4:7],('001','1002010101',None))
         checks = self.load_rows(result,'金额核对')
-        self.assertEqual(checks[-1][5],'公司、会计期间可对应')
-        auxiliary_diffs = self.load_rows(result,'跨表辅助差异')
-        self.assertFalse(any(r[1] == '1002010101' for r in auxiliary_diffs[1:]))
-        bank_matches = self.load_rows(result,'跨表银行对应')
-        self.assertEqual(bank_matches[1][:4],('001','1002010101','00005','00001234'))
+        self.assertTrue(all(r[2] == r[3] and r[4] == 0 for r in checks[1:]), checks)
+        journal_out = self.load_rows(result,'序时账')[1:]
+        balance_out = self.load_rows(result,'余额表')[1:]
+        self.assertEqual(len(journal_rows) - 1, len(journal_out))
+        self.assertTrue({r[5] for r in journal_rows[1:]} >= {r[4] for r in journal_out})
+        self.assertTrue({r[5] for r in balance_rows[1:]} >= {r[0] for r in balance_out})
 
     def test_分列表的同一项目不能代替借款合同(self):
         book = Workbook()
@@ -400,8 +401,11 @@ class 清洗行为(unittest.TestCase):
         check = self.load_rows(result,'金额核对')
         self.assertTrue(any(row[:5] == ('余额表','贷方发生额',100,100,0) for row in check[1:]))
         self.assertTrue(all(row[-1] is None for row in balance[4:]))
-        cross = self.load_rows(result,'跨表科目差异')
-        self.assertFalse(any(row[1]=='2202' for row in cross[1:]))
+        self.assertTrue(all(row[2] == row[3] and row[4] == 0 for row in check[1:]), check)
+        j_src = self.load_rows(result,'序时账来源')[1:]
+        b_src = self.load_rows(result,'余额表来源')[1:]
+        self.assertTrue({r[5] for r in j_src} >= {r[4] for r in journal[1:]})
+        self.assertTrue({r[5] for r in b_src} >= {r[0] for r in balance[1:]})
 
     def test_专用格式旧成品按主表行号取原科目级次(self):
         book = Workbook()

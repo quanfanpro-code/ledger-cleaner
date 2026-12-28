@@ -218,14 +218,20 @@ class 批量判断(unittest.TestCase):
         for k in self.版式:
             self.assertIn(k,p.stderr)
 
-    def test_不以展示标记制造跨表差额(self):
+    def test_不输出跨表结果(self):
         self.原表('序时账',[['税金及附加_附加费','2230','计税依据:TS,应税对象',8,8,'2025-02-01','12','甲厂']])
         self.原表('余额表',[
             ['税金及附加_附加费','2230',None,8,8,0,0],
             ['税金及附加_附加费','2230','计税依据:TS,应税对象',8,8,0,0]])
         p = self.执行('--判断目录',self.交换)
         self.assertEqual(p.returncode,0,p.stderr)
-        self.assertIn('跨表辅助差异 0 项',p.stdout)
+        wb = load_workbook(next(self.输出.rglob('*_清洗核对.xlsx')), read_only=True)
+        try:
+            self.assertFalse(any(name.startswith('跨表') for name in wb.sheetnames), wb.sheetnames)
+        finally:
+            wb.close()
+        self.assertNotIn('跨表科目差异',p.stdout)
+        self.assertNotIn('跨表辅助差异',p.stdout)
 
     def test_明确年度列只说明累计勾稽(self):
         self.双组('本年累计')

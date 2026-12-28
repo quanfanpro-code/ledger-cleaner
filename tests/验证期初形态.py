@@ -14,8 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 import 读取账表 as reader
-from types import SimpleNamespace
-from 接入专用格式 import 核对上级
 
 位置 = reader.位置
 行 = reader.行
@@ -50,7 +48,7 @@ class 期初形态(unittest.TestCase):
             ('两式成立但毛额不同', (1000, 600, 400, 1200), (300, 100), (600, 400),
              '年初表（两式均成立，优先按年初表处理）', 1, 1),
             ('两式不成立', (1000, 0, 0, 2000), (100, 0), (200, 0),
-             '异常：两式均不成立', 0, 0),
+             '两组金额均不足以确认期初口径', 0, 0),
         ]
         for label, amounts, current, annual, shape, ok_annual, ok_current in cases:
             with self.subTest(label=label):
@@ -69,7 +67,7 @@ class 期初形态(unittest.TestCase):
             造样本(current_row, (300, 100), (1000, 500)),
         ]
         result = self.判别([annual_row, current_row], samples)
-        self.assertEqual(result[0][2], '异常：两式均不成立')
+        self.assertEqual(result[0][2], '两组金额均不足以确认期初口径')
         self.assertEqual(result[0][3:7], (2, 1, 1, 0))
         self.assertIn('合成.xlsx', result[0][7])
 
@@ -154,7 +152,7 @@ class 期初形态入口(unittest.TestCase):
         plan = 写方案(source)
         preview = 运行(source, plan, preview=True)
         self.assertEqual(preview.returncode, 0, preview.stderr)
-        self.assertIn('异常：两式均不成立', preview.stdout)
+        self.assertIn('两组金额均不足以确认期初口径', preview.stdout)
         process = 运行(source, plan)
         self.assertEqual(process.returncode, 0, process.stderr)
         result = Path(process.stdout.split('成果目录：')[-1].strip())
@@ -167,7 +165,7 @@ class 期初形态入口(unittest.TestCase):
         book = load_workbook(report, read_only=True, data_only=True)
         pending = list(book['待核记录'].values)
         book.close()
-        self.assertTrue(any('异常：两式均不成立' in str(row) for row in pending))
+        self.assertEqual(len(pending), 1)
 
     def test_通用和专用格式同口径(self):
         for mode in ('通用', '专用格式'):
@@ -230,31 +228,8 @@ class 期初形态核对页(unittest.TestCase):
 
 
 
-def 科目行(company, code, amounts, level, line):
-    row = 造行(company=company, code=code, amounts=amounts, line=line)
-    row.科目级次 = level
-    return row
-
 
 class 勾稽差额(unittest.TestCase):
-    def test_父子差额借贷反向不误报且真实差异有口径(self):
-        parent = 科目行('甲公司', '1001', (0, 0, 0, 0), 1, 2)
-        debit = 科目行('甲公司', '100101', (10000, 0, 0, 10000), 2, 3)
-        credit = 科目行('甲公司', '100102', (-10000, 0, 0, -10000), 2, 4)
-        controls = {('甲公司', '1001'): parent,
-                    ('甲公司', '100101'): debit, ('甲公司', '100102'): credit}
-        book = SimpleNamespace(警示=[])
-        核对上级(book, controls)
-        self.assertEqual(book.警示, [])
-
-        parent.金额 = (10000, 0, 0, 10000)
-        核对上级(book, controls)
-        text = str(book.警示)
-        self.assertIn('净额', text)
-        self.assertIn('毛额', text)
-        self.assertIn('100.00', text)
-        self.assertIn('第3行', text)
-
     def test_差额说明四项均保留(self):
         function = getattr(reader, '净额毛额差额说明', None)
         self.assertIsNotNone(function, '尚未提供净额毛额差额说明')

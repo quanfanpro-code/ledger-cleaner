@@ -23,7 +23,7 @@ except ImportError as exc:
     raise SystemExit('缺少 Excel 读写组件。请由 Agent 按技能中的安装说明补齐后再运行。') from exc
 
 from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 标识, 读表, 查看结构, 金额, 位置, 核实分录日期, 行会计期间, 金额文字, 判别期初形态, 净额毛额差额说明
-from 接入专用格式 import 辅助表, 核对列, 应用辅助, 标记上级, 查看旧表, 直接下级, 维度资料, 维度来源, 采用维度, 读专用格式, 核对上级, 汇总, 标注配套候选
+from 接入专用格式 import 辅助表, 核对列, 应用辅助, 标记上级, 查看旧表, 直接下级, 维度资料, 维度来源, 采用维度, 读专用格式, 汇总, 标注配套候选
 import 辅助复核
 
 
@@ -195,7 +195,7 @@ def 识别分户余额(book, precision=2):
             row.行类型,row.科目级次 = '辅助明细',None
             if id(row) in 空维度明细:
                 row.行类型 = '未列明辅助项目'
-                row.辅助指定 = ('','未列明辅助项目','原行未填辅助名称')
+                row.辅助指定 = ('','未列明辅助项目','')
             details[key].append(row)
         else:
             row.行类型 = '科目汇总'
@@ -206,8 +206,6 @@ def 识别分户余额(book, precision=2):
             detail = 净额毛额差额说明(subtotals[key].金额, 向量合计((r.金额 for r in rows), 4), precision)
             if not controls:
                 raise 输入错误(f'{subtotals[key].位置} 的辅助金额与公司科目行不符，无法确认是否为汇总行；{detail}')
-            book.警示.append((subtotals[key].位置, '辅助金额未覆盖科目',
-                             f'科目和原辅助明细分别保留；{detail}'))
     book.行 = [r for key,parent in subtotals.items() for r in (parent,*details[key])]
 
 
@@ -1063,26 +1061,6 @@ def 向量合计(rows, size):
     return tuple(amounts)
 
 
-def 银行跨表对应(journal_aux, balance_aux, journal_accounts, balance_accounts):
-    links = []
-    for identity in sorted(journal_accounts.keys() & balance_accounts.keys()):
-        left, right = journal_accounts[identity], balance_accounts[identity]
-        if len(left) != 1 or len(right) != 1:
-            continue
-        j_key,j_numbers = next(iter(left.items()))
-        b_key,b_numbers = next(iter(right.items()))
-        numbers = j_numbers | b_numbers
-        if len(numbers) != 1 or j_key == b_key:
-            continue
-        # 至少一边有独立账号列，另一边的完整开户行及账号与其一致。
-        target, previous, moving = (j_key,b_key,balance_aux) if j_numbers else (b_key,j_key,journal_aux)
-        if target in moving:
-            continue
-        moving[target] = moving.pop(previous)
-        links.append((*identity[:2],j_key[2],b_key[2],next(iter(numbers)),target[3]))
-    return links
-
-
 def 余额保留行(book, data, trace):
     keep = {number for number,values in enumerate(data,2)
             if any(values[col] for col in 金额列['余额表'])}
@@ -1132,7 +1110,6 @@ def 区分科目与辅助(book,rules,choose):
 
 def 准备输出(books, rules, names, choose, roots):
     results, traces, checks, warnings = {}, {}, [], []
-    movements, bank_accounts = {}, {}
     专用代码 = {row.编码[3] for book in books if getattr(book,'补充核对',None) is not None for row in book.行}
     for book in books:
         kind = book.类别
@@ -1148,10 +1125,6 @@ def 准备输出(books, rules, names, choose, roots):
         trace = []
         amounts = {}
         group_keys = {}
-        by_subject = defaultdict(lambda:[0,0])
-        by_aux = defaultdict(lambda:[0,0])
-        banks = defaultdict(lambda:defaultdict(set))
-        vouchers = defaultdict(int)
         balance_layers = defaultdict(list)
         leaf_rows = set()
         for position, row in enumerate(book.行):
@@ -1168,38 +1141,12 @@ def 准备输出(books, rules, names, choose, roots):
                 aux, aux_name, issue = '', '', ''
             else:
                 aux, aux_name, issue = choose(row)
-            if kind=='余额表' and row.行类型 in ('辅助明细','待核辅助') and not (aux or aux_name):
-                issue = issue or '未列明主辅助对象，保留原始维度和来源'
             if issue:
                 warnings.append((kind,str(row.位置),code,issue))
-            movement = row.金额 if kind == '序时账' else row.金额[1:3]
-            aux_key = (company,code,aux,aux_name)
-            destinations = []
-            if not row.行类型 or (row.行类型 == '科目汇总' and row.末级):
-                destinations.append(((company,code),by_subject,movement))
-            if row.辅助分项:
-                for object_code,object_name,part in row.辅助分项:
-                    destinations.append(((company,code,object_code,object_name),by_aux,part))
-                allocated = 向量合计((part for _,_,part in row.辅助分项),2)
-                remainder = tuple(value-used for value,used in zip(movement,allocated,strict=True))
-                if any(remainder):
-                    destinations.append(((company,code,'','未列明辅助项目'),by_aux,remainder))
-            # 专用格式为追溯待核项目另造的零金额行不参与核对。原表有发生额的待核行仍须比较。
-            elif row.行类型 != '科目汇总' and (row.行类型 != '待核辅助' or any(movement)):
-                destinations.append((aux_key,by_aux,movement))
-            for key,destination,part in destinations:
-                for i,value in enumerate(part):
-                    destination[key][i] += value
-            if rules[code][0] in ('银行账户（名称和账号）','结算账户') and aux and aux_name:
-                label, number = 规范(aux_name),规范(row.银行账号)
-                observed = banks[(company,code,label)][aux_key]
-                if number and aux == row.银行账号 and label.endswith(number) and len(label) > len(number):
-                    observed.add(row.银行账号)
             if kind == '序时账':
-                vouchers[(company,row.期间,row.类型,row.凭证)] += movement[0] - movement[1]
                 first_code = row.一级编码 or (code[:4] if re.fullmatch(r'\d{4,}|\d{4}(?:[.-]\d+)+',code) else '')
                 first_name = row.一级科目 or roots.get(first_code)
-                if not first_name:
+                if not first_name and (row.一级编码 or '一级科目' in book.字段):
                     warnings.append((kind,str(row.位置),code,'源表未提供可确认的一级科目名称'))
                 data.append((row.日期,row.类型 or None,row.凭证,row.摘要 or None,code,row.名称.get(4) or names[code],*row.金额,
                              aux or None,aux_name or None,first_code or None,first_name or None,row.期间 or None))
@@ -1207,7 +1154,7 @@ def 准备输出(books, rules, names, choose, roots):
             elif row.行类型 == '待核辅助' and book.补充核对 is not None:
                 output_row = None
             elif row.行类型:
-                # 缺项说明只用于导入时区别科目与明细，不能当作原始辅助名称参与跨表核对。
+                # 缺项说明只用于区别科目与明细，不能当作原始辅助名称。
                 if row.行类型 in ('辅助明细','待核辅助') and not (aux or aux_name):
                     aux_name = '未列明辅助项目'
                 o,d,c,e = row.金额
@@ -1226,8 +1173,6 @@ def 准备输出(books, rules, names, choose, roots):
                 for i,value in enumerate(row.金额):
                     amounts[key][i] += value
                 output_row = group_keys[key][0]
-            if kind == '余额表' and row.行类型 != '未列明辅助项目' and row.金额[0]+row.金额[1]-row.金额[2] != row.金额[3]:
-                warnings.append((kind,str(row.位置),code,'原表期初加借减贷不等于期末，原金额已保留'))
             trace_aux, trace_name = ((row.辅助记录[1],row.辅助记录[2])
                                      if row.行类型=='待核辅助' and row.辅助记录 else (aux,aux_name))
             if row.行类型 == '待核辅助' and row.辅助记录 and row.辅助记录[0]:
@@ -1269,12 +1214,7 @@ def 准备输出(books, rules, names, choose, roots):
             check_rows = [row for number,row in kept_rows if number in leaf_rows] if book.控制合计 is not None else data
         else:
             check_rows = data
-            if any(vouchers.values()):
-                bad_vouchers = sum(v != 0 for v in vouchers.values())
-                warnings.append((kind,book.文件,'',f'{bad_vouchers} 个凭证分组借贷发生额不同，原分录已保留'))
         results[kind], traces[kind] = data, trace
-        movements[kind] = (by_subject,by_aux)
-        bank_accounts[kind] = banks
         size = len(原金额[kind])
         controlled = book.控制合计 is not None
         source_total = book.控制合计 if controlled else 向量合计((r.金额 for r in book.行),size)
@@ -1283,40 +1223,8 @@ def 准备输出(books, rules, names, choose, roots):
             raise 输入错误(f'{kind} 清洗前后金额不一致，停止交付。')
         for field,a,b in zip(原金额[kind],source_total,output_total):
             checks.append((kind,field,a,b,a-b,'清洗前后一致'))
-        for pos,amount in book.合计:
-            if any(v is not None and v!=actual for v,actual in zip(amount,source_total,strict=True)):
-                warnings.append((kind,str(pos),'','源表合计行和明细合计不同，建议检查源表范围'))
         warnings.extend((kind,str(pos),'',f'{reason}：{text}') for pos,reason,text in book.警示)
-    differences, auxiliary, bank_links = [], [], []
-    cross_status = '单表运行'
-    if len(books) == 2:
-        journal = next(b for b in books if b.类别 == '序时账')
-        balance = next(b for b in books if b.类别 == '余额表')
-        companies = {r.编码[0] for r in journal.行}
-        same_company = '本批账套' not in companies and companies == {r.编码[0] for r in balance.行}
-        same_period = balance.期间 and journal.期间 == balance.期间
-        cross_status = '公司、会计期间可对应' if same_company and same_period else '公司或会计期间未确认一致，跨表差异供参考'
-        for index,destination in [(0,differences),(1,auxiliary)]:
-            j,b = movements['序时账'][index],movements['余额表'][index]
-            if index == 1 and same_company and same_period:
-                bank_links = 银行跨表对应(j,b,bank_accounts['序时账'],bank_accounts['余额表'])
-            if index == 1:
-                # 两边都只有科目金额时没有辅助可比。只要任一边有对象，空项也必须对账。
-                detailed = {key[:2] for source in (j,b) for key in source if any(key[2:])}
-            for key in sorted(j.keys()|b.keys()):
-                jd,jc = j.get(key,(0,0))
-                bd,bc = b.get(key,(0,0))
-                if (jd,jc) == (bd,bc):
-                    continue
-                company, code, *aux = key
-                if index == 1 and not any(aux) and (company,code) not in detailed:
-                    continue
-                destination.append((company,code,names[code],*aux,jd,jc,bd,bc,jd-bd,jc-bc))
-        for field,i in (('跨表借方发生额',0),('跨表贷方发生额',1)):
-            j = sum(v[i] for v in movements['序时账'][0].values())
-            b = sum(v[i] for v in movements['余额表'][0].values())
-            checks.append(('跨表',field,j,b,j-b,cross_status))
-    return results,traces,checks,warnings,differences,auxiliary,bank_links,cross_status
+    return results,traces,checks,warnings
 
 
 原始余额表头 = ['科目编码','科目名称','原始维度','辅助编码','辅助名称','期初净额','借方发生额','贷方发生额','期末净额','源文件','工作表','源行号']
@@ -1541,7 +1449,7 @@ def 发布年度目录(stage,year):
 
 
 def 写结果(args, books, supplements, rules, names, prepared):
-    results,traces,checks,warnings,differences,auxiliary,bank_links,extra_pages,_ = prepared
+    results,traces,checks,warnings = prepared
     output_dir = args.输出目录.resolve()
     output_dir.mkdir(parents=True,exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix='.处理中-',dir=output_dir))
@@ -1624,7 +1532,6 @@ def 写结果(args, books, supplements, rules, names, prepared):
                     f'{company}/{effective}', shape,
                     核对依据(total,annual,current,missing,evidence)))
         trace_columns = ['源文件','源工作表','源表行号','原分录行号','公司标识','科目编码','原账户组合','选定维度','辅助核算编码','辅助核算名称','原辅助维度','结果表行号']
-        diff_cols = ['序时账借方','序时账贷方','余额表借方','余额表贷方','借方差额','贷方差额']
         sheets = [
             ('读表结果',
  ['表种类','源文件','工作表','识别的表头末行','会计期间','源表明细行数','输出明细行数',
@@ -1634,19 +1541,11 @@ def 写结果(args, books, supplements, rules, names, prepared):
              [(b.类别,b.文件,b.页,key,get_column_letter(col+1),
                b.识别方式 + (f'；{b.列依据}' if key in ('借方','贷方') and b.列依据 else ''))
               for b in sources for key,col in sorted(b.字段.items(),key=lambda item:item[1])],(),[14,36,24,19,12,46]),
-            ('金额核对',['范围','项目','原表或序时账','结果或余额表','差额','说明'],checks,(2,3,4),[13,21,22,22,18,49]),
+            ('金额核对',['范围','项目','原表','清洗结果','差额','说明'],checks,(2,3,4),[13,21,22,22,18,49]),
             ('待核记录',['表种类','位置','科目编码','原因'],warnings,(),[14,51,18,60]),
             ('科目规则',['科目编码','科目名称','选定维度','规则依据','限定公司'],
              list(规则明细(rules,names)),(),[18,48,29,60,32]),
         ]
-        if len(books) == 2:
-            sheets.extend([
-                ('跨表科目差异',['公司编码','科目编码','科目名称',*diff_cols],differences,range(3,9),[16,16,44,*([19]*6)]),
-                ('跨表辅助差异',['公司编码','科目编码','科目名称','辅助核算编码','辅助核算名称',*diff_cols,'维度角色'],auxiliary,range(5,11),[16,16,42,19,35,*([19]*6),20]),
-            ])
-        if bank_links:
-            sheets.append(('跨表银行对应',['公司标识','科目编码','序时账辅助编码','余额表辅助编码','实际银行账号','开户行及账号'],
-                           bank_links,(),[16,17,23,23,26,48]))
         native_audit = [item for book in books for item in (book.补充核对 or [])]
         if native_audit:
             sheets.append(('辅助匹配',核对列,native_audit,range(8,12),[38,48,48,18,21,19,34,15,*([19]*4)]))
@@ -1659,7 +1558,6 @@ def 写结果(args, books, supplements, rules, names, prepared):
                           controls,range(2,6),[50,18,20,20,20,20]))
         for kind,trace in traces.items():
             sheets.append((kind+'来源',trace_columns,trace,(),[34,25,15,15,16,16,48,26,20,38,55,17]))
-        sheets.extend(extra_pages)
         _write_book(report,sheets,precision)
         reading = monotonic()
         audit = load_workbook(report,read_only=True,data_only=True)
@@ -1797,7 +1695,6 @@ def main():
             if book.期间 and book.期间 != period:
                 raise 输入错误(f'{book.文件} 的原表期间 {book.期间} 与指定期间 {period} 不一致。')
             if not book.期间:
-                book.警示.append((位置(book.文件,book.页,book.表头),'源表未标注期间',f'本次按已核实的 {period} 处理'))
                 book.期间 = period
                 for row in book.行:
                     if is_balance:
@@ -1822,9 +1719,6 @@ def main():
             if not native:
                 accounts = [r for r in book.行 if r.行类型=='科目汇总']
                 book.控制合计 = 汇总((row for row in accounts if row.末级),4)
-                controls = {(r.编码[0],r.编码[3]):r for r in accounts}
-                if len(controls)==len(accounts):
-                    核对上级(book, controls, args.金额小数位)
         if book.类别 in 辅助表:
             supplements[book.类别] = book
         else:
@@ -1836,12 +1730,6 @@ def main():
             continue
         book.期初核对 = 判别期初形态(
             book.行, book.发生额样本, book.发生额分组, book.期间, args.金额小数位, book.年初累计)
-        for company, effective, shape, total, annual, current, missing, evidence in book.期初核对:
-            if shape in ('异常：两式均不成立', '证据不足：存在未核实行'):
-                book.警示.append((
-                    evidence, '期初形态核对',
-                    f'{company}/{effective}：{shape}；组内{total}行，累计式{annual}行，'
-                    f'本期式{current}行，未核实{missing}行；原金额保留'))
     for book in books:
         if book.类别=='余额表':
             # 在筛选、补录或归并前保存原始行，避免将生成的差额当成原表项目。
@@ -1866,29 +1754,18 @@ def main():
     analyzed = monotonic()
     # 应用辅助可能拆行、补零金额待核行或改写行类型，先保存原始维度快照。
     原始快照 = 辅助复核.保存快照(books,rules,原始维度,维度来源)
-    有专用配套 = bool(supplements) or any(b.补充核对 is not None for b in books)
     应用辅助(books,supplements,rules,names,args.金额小数位)
     choose = 辅助规则(books,rules,catalog,args.金额小数位,args.可复核版)
     prepared = 准备输出(books,rules,names,choose,roots)
     辅助复核.关联实取角色(原始快照,prepared[1],rules,维度来源)
     主辅助异常 = 辅助复核.主辅助异常核查(原始快照,维度来源)
-    待核整理 = 辅助复核.整理辅助待核(
-        原始快照,[*prepared[3],*辅助复核.主辅助异常警示(主辅助异常)],rules,维度来源,金额小数位=args.金额小数位)
-    prepared[3][:] = 待核整理.pop('待核记录')
-    复核 = 辅助复核.比较快照(原始快照,prepared[5],有专用配套)
-    复核.update(待核整理)
-    复核['主辅助异常'] = 主辅助异常
-    extra_pages = 辅助复核.核对工作表(复核)
-    # 页列表放倒数第二，原结果索引与末位 cross_status 不变。
-    prepared = (*prepared[:5],复核['跨表辅助差异'],*prepared[6:-1],extra_pages,prepared[-1])
+    prepared[3].extend(辅助复核.主辅助异常警示(主辅助异常))
     print(f'清洗及勾稽 {monotonic()-analyzed:.2f} 秒。')
     for book in supplements.values():
         print(f'{book.文件} → {book.类别}，工作表「{book.页}」，表头至第{book.表头}行，{len(book.行)}条。')
     for book in books:
         print(f'{book.文件} → {book.类别}，工作表「{book.页}」，表头至第{book.表头}行，{len(book.行)}条。')
-    print(f'科目 {len(names)} 项。待核记录 {len(prepared[3])} 条。跨表科目差异 {len(prepared[4])} 项。跨表辅助差异 {len(prepared[5])} 项。'
-          f'原始全维差异 {len(复核["原始全维差异"])} 项。名称差异 {len(复核["名称差异"])} 项。'
-          f'核对范围 {len(复核["核对范围"])} 项。{prepared[-1]}。')
+    print(f'科目 {len(names)} 项。待核记录 {len(prepared[3])} 条。')
     if args.预检:
         for book in books:
             if book.列依据:

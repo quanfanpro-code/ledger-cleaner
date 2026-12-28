@@ -685,10 +685,9 @@ def 判别期初形态(rows, samples, 发生额, period='', precision=2, 年初�
     results = []
     for (company, effective), members in grouped.items():
         if 年初累计:
-            wrong = [r for r in members if r.金额[0]+r.金额[1]-r.金额[2]!=r.金额[3]]
-            shape = '年初表（累计式成立）' if not wrong else '年初表（累计式有差异）'
-            evidence = '；'.join(str(r.位置) for r in (wrong or members)[:3])
-            results.append((company,effective,shape,len(members),len(members)-len(wrong),None,0,evidence))
+            符合数 = sum(r.金额[0]+r.金额[1]-r.金额[2]==r.金额[3] for r in members)
+            evidence = '；'.join(str(r.位置) for r in members[:3])
+            results.append((company,effective,'年初余额与本年累计',len(members),符合数,None,0,evidence))
             continue
         paired = [(row, by_id.get(id(row))) for row in members]
         if 发生额:
@@ -720,7 +719,7 @@ def 判别期初形态(rows, samples, 发生额, period='', precision=2, 年初�
         elif ok_current == len(valid):
             shape = '截止月当月表（仅本期式成立，不能直接当年初）'
         else:
-            shape = '异常：两式均不成立'
+            shape = '两组金额均不足以确认期初口径'
 
         def show_row(row):
             return str(row.位置)
@@ -732,7 +731,7 @@ def 判别期初形态(rows, samples, 发生额, period='', precision=2, 年初�
 
         if unverified_rows:
             evidence_items = [show_row(row) for row in unverified_rows]
-        elif shape == '异常：两式均不成立':
+        elif shape == '两组金额均不足以确认期初口径':
             failed = [item for item in valid
                       if item['期初'] + item['组']['累计'][0] - item['组']['累计'][1] != item['期末']
                       or item['期初'] + item['组']['本期'][0] - item['组']['本期'][1] != item['期末']]
@@ -1297,8 +1296,6 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
         if not 有值(identity) or re.fullmatch(total_labels,identity,re.I) or (not split_layout and not 组合格式.fullmatch(identity)):
             rollup = next((文本(x) for x in values if re.fullmatch(total_labels, 文本(x), re.I)), '')
             if rollup and not (val('日期') or val('凭证号')):
-                if '小计' not in rollup and '累' not in rollup and '本页' not in rollup:
-                    totals.append((pos, tuple(amount(key) for key in amount_keys)))
                 continue
             if split_layout:
                 raise 输入错误(f'{pos} 有金额但无法确认科目编码：{identity or "空白"}。')

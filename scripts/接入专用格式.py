@@ -14,7 +14,7 @@ from openpyxl.utils.cell import get_column_letter
 from 读取账表 import (
     位置, 展开表头, 表头指纹, 年度优先, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头单位, 表头年度, 确认报表期间, 解析科目级次,
     行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 分列数据, 余额方向, 核实分录日期, 会计年月, 累计标签, _列说明,
-    金额文字, 记下确认维度, 核对跨年发生额, 记录发生额, 期间跨年, 净额毛额差额说明, 待查公式列,
+    金额文字, 记下确认维度, 核对跨年发生额, 记录发生额, 期间跨年, 待查公式列,
 )
 
 
@@ -383,13 +383,6 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
         if not 有值(code) or 规范(code) in 总计标签:
             labels = {规范(c.value) for c in cells} & 总计标签
             if labels:
-                if not is_aux and labels & {'总计','合计'}:
-                    total = tuple(金额(value(k),pos,columns[k],precision) for k in slots)
-                    if not is_journal and 有值(value('方向')):
-                        _,total = 余额方向(value('方向'),total,pos)
-                    elif not is_journal:
-                        total = (None,total[1],total[2],None)
-                    totals.append((pos,total))
                 continue
             checked = ['科目名称','凭证号','摘要','日期','辅助名称']
             if any(有值(value(k)) for k in checked) or any(金额(value(k),pos,columns[k],precision) for k in slots):
@@ -422,7 +415,6 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
                 raise 输入错误(f'{pos} 的合并辅助信息没有可识别的维度。')
             dim,aux_name = parsed
             if not 有值(aux_name) and not is_journal:
-                warnings.append((pos,'历史辅助项目为空','沿用源行金额，辅助项目待核'))
                 dim,aux_name = 未列明,未列明
         if is_aux and not (有值(dim) and 有值(aux_name)):
             raise 输入错误(f'{pos} 缺少核算项目类型或名称。')
@@ -718,20 +710,6 @@ def 直接下级(controls):
     return children
 
 
-def 核对上级(book, controls, precision=2):
-    by_parent = 直接下级(controls)
-    for key,parent in controls.items():
-        children = by_parent.get(key, ())
-        if not children and not parent.末级:
-            book.警示.append((parent.位置,'上级科目没有可核实的下级','余额表保留该科目的原金额，请检查源表范围'))
-        elif children and 汇总(children,4) != parent.金额:
-            expected = 汇总(children, 4)
-            detail = 净额毛额差额说明(parent.金额, expected, precision)
-            locations = '、'.join(str(child.位置) for child in children[:3])
-            book.警示.append((parent.位置, '上级金额与下级汇总不同',
-                             f'{detail}；两层金额分别留存；直接子级位置：{locations}'))
-
-
 def 维度资料(books, supplements):
     dimensions = defaultdict(set)
     for book in (*books,*supplements.values()):
@@ -903,7 +881,6 @@ def 整理分录(journal, extra, rules, names, chosen):
 
 def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, precision=2):
     controls, details = 分组余额(balance,extra)
-    核对上级(balance, controls, precision)
     output = []
     by_account = defaultdict(list)
     period_matches = journal and journal.期间 and journal.期间 == balance.期间
@@ -956,10 +933,6 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, p
                 balance.警示.append((base.位置,'缺少所选维度的余额明细','该科目保留汇总，不按其他维度或未知期初拆分'))
             output.extend(待核证据(item) for item in unclassified)
             continue
-        for item in selected:
-            o,d,c,e = item.金额
-            if o+d-c != e:
-                balance.警示.append((item.位置,'原辅助余额滚动有差额','各列原金额保留，请检查是期间口径还是源数据差异'))
         groups = defaultdict(list)
         for item in selected:
             _,code,name = item.辅助记录
@@ -985,11 +958,7 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, p
                     if (base.金额[i]>=0 and difference[i]<0 and all(r.金额[i]>=0 for r in selected)
                         or base.金额[i]<=0 and difference[i]>0 and all(r.金额[i]<=0 for r in selected)):
                         raise 输入错误(f'{base.位置} 已选辅助的借方或贷方发生额超过科目原数，无法确认剩余金额。')
-                if any(base.金额[i]*difference[i]<0 for i in (0,3)):
-                    balance.警示.append((base.位置,'辅助余额超过科目净余额','反向差额单列，请核实原表是否含反向余额'))
-            issue = '期初或其他金额保留为未列明，未分摊给已有辅助项目'
-            if difference[0]+difference[1]-difference[2] != difference[3]:
-                issue += '；差额的期初加借减贷与期末不同，请复核源表'
+            issue = '' if supported else '期初或其他金额保留为未列明，未分摊给已有辅助项目'
             output.append(replace(base,金额=difference,行类型=未列明,辅助指定=('',未列明,issue)))
         output.extend(待核证据(item) for item in unclassified)
     balance.行 = output
