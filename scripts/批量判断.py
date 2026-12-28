@@ -1,4 +1,4 @@
-﻿"""同一次清洗中交接候选证据和判断。只交换本批数据，不保存解析后的账套。"""
+"""同一次清洗中交接候选证据和判断。只交换本批数据，不保存解析后的账套。"""
 from collections import defaultdict
 import hashlib
 import json
@@ -34,14 +34,25 @@ def 汇集疑点(books, rules, names, precision):
             if key[1] not in rules or row.行类型 == '科目汇总':
                 continue
             source = rules[key[1]][1]
-            if source == '维度待核' or isinstance(source,int):
+            if source == '维度待核' or isinstance(source,int) or source in ('loan','interest'):
                 grouped[key].append((book,row))
     items = []
     for (company,code),rows in sorted(grouped.items()):
         title,source = rules[code][:2]
         labels = set()
         for book,row in rows:
-            for label,pair in 候选列(row).items():
+            candidates = 候选列(row)
+            if source in ('loan','interest'):
+                # 金融机构只是借款银行的后备同义角色；本行已有明确贷款银行时只算明确项。
+                explicit = {k for k,pair in candidates.items()
+                            if k in ('贷款行','贷款银行','借款银行') and any(有值(x) for x in pair)}
+                for label,pair in candidates.items():
+                    if not any(有值(x) for x in pair):
+                        continue
+                    if label in explicit or (label=='金融机构' and not explicit and not 有值(row.贷款行[1])):
+                        labels.add(label)
+                continue
+            for label,pair in candidates.items():
                 if not any(有值(x) for x in pair):
                     continue
                 if source == '维度待核' or (维度来源(label) == source and

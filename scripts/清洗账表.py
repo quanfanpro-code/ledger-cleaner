@@ -1,4 +1,4 @@
-﻿"""把同类账户组合账表转换成借贷两列。"""
+"""把同类账户组合账表转换成借贷两列。"""
 import argparse
 from time import monotonic
 from 批量判断 import (汇集疑点, 交接, 输入指纹, 规则明细, 写资料, 特征, 复用版式,
@@ -24,6 +24,7 @@ except ImportError as exc:
 
 from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 标识, 读表, 查看结构, 金额, 位置, 核实分录日期, 行会计期间, 金额文字, 判别期初形态, 净额毛额差额说明
 from 接入专用格式 import 辅助表, 核对列, 应用辅助, 标记上级, 查看旧表, 直接下级, 维度资料, 维度来源, 采用维度, 读专用格式, 核对上级, 汇总
+import 辅助复核
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -911,7 +912,10 @@ def 辅助规则(books, rules, catalog, precision=2):
             else:
                 labels = [k for k in row.维度项 if 维度来源(k)==source]
                 if source in ('loan','interest'):
-                    labels = [k for k in row.维度项 if k in ('贷款行','贷款银行','借款银行')]
+                    labels = [k for k in ('贷款行','贷款银行','借款银行')
+                              if k in row.维度项 and any(有值(x) for x in row.维度项[k])]
+                    if not labels and not 有值(row.贷款行[1]) and 有值(row.维度项.get('金融机构',('',''))[1]):
+                        labels = ['金融机构']
                 preferred = {7:('项目','工程项目'),8:('往来单位','客商','往来对象'),5:('银行账户','银行账号'),
                              3:('部门','成本中心'),6:('物料','商品')}.get(source,())
                 match = next((k for k in preferred if k in labels),None)
@@ -1480,7 +1484,7 @@ def 发布年度目录(stage,year):
 
 
 def 写结果(args, books, supplements, rules, names, prepared):
-    results,traces,checks,warnings,differences,auxiliary,bank_links,_ = prepared
+    results,traces,checks,warnings,differences,auxiliary,bank_links,extra_pages,_ = prepared
     output_dir = args.输出目录.resolve()
     output_dir.mkdir(parents=True,exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix='.处理中-',dir=output_dir))
@@ -1581,7 +1585,7 @@ def 写结果(args, books, supplements, rules, names, prepared):
         if len(books) == 2:
             sheets.extend([
                 ('跨表科目差异',['公司编码','科目编码','科目名称',*diff_cols],differences,range(3,9),[16,16,44,*([19]*6)]),
-                ('跨表辅助差异',['公司编码','科目编码','科目名称','辅助核算编码','辅助核算名称',*diff_cols],auxiliary,range(5,11),[16,16,42,19,35,*([19]*6)]),
+                ('跨表辅助差异',['公司编码','科目编码','科目名称','辅助核算编码','辅助核算名称',*diff_cols,'维度角色'],auxiliary,range(5,11),[16,16,42,19,35,*([19]*6),20]),
             ])
         if bank_links:
             sheets.append(('跨表银行对应',['公司标识','科目编码','序时账辅助编码','余额表辅助编码','实际银行账号','开户行及账号'],
@@ -1598,6 +1602,7 @@ def 写结果(args, books, supplements, rules, names, prepared):
                           controls,range(2,6),[50,18,20,20,20,20]))
         for kind,trace in traces.items():
             sheets.append((kind+'来源',trace_columns,trace,(),[34,25,15,15,16,16,48,26,20,38,55,17]))
+        sheets.extend(extra_pages)
         _write_book(report,sheets,precision)
         reading = monotonic()
         audit = load_workbook(report,read_only=True,data_only=True)
@@ -1799,14 +1804,31 @@ def main():
         if 输入指纹(paths)!=fingerprint:
             raise 输入错误('输入或规则发生变更，未出表。')
     analyzed = monotonic()
+    # 应用辅助可能拆行、补零金额待核行或改写行类型，先保存原始维度快照。
+    原始快照 = 辅助复核.保存快照(books,rules,原始维度,维度来源)
+    有专用配套 = bool(supplements) or any(b.补充核对 is not None for b in books)
     应用辅助(books,supplements,rules,names,args.金额小数位)
-    prepared = 准备输出(books,rules,names,辅助规则(books,rules,catalog,args.金额小数位),roots)
+    choose = 辅助规则(books,rules,catalog,args.金额小数位)
+    prepared = 准备输出(books,rules,names,choose,roots)
+    辅助复核.关联实取角色(原始快照,prepared[1],rules,维度来源)
+    主辅助异常 = 辅助复核.主辅助异常核查(原始快照,维度来源)
+    待核整理 = 辅助复核.整理辅助待核(
+        原始快照,[*prepared[3],*辅助复核.主辅助异常警示(主辅助异常)],rules,维度来源,金额小数位=args.金额小数位)
+    prepared[3][:] = 待核整理.pop('待核记录')
+    复核 = 辅助复核.比较快照(原始快照,prepared[5],有专用配套)
+    复核.update(待核整理)
+    复核['主辅助异常'] = 主辅助异常
+    extra_pages = 辅助复核.核对工作表(复核)
+    # 页列表放倒数第二，原结果索引与末位 cross_status 不变。
+    prepared = (*prepared[:5],复核['跨表辅助差异'],*prepared[6:-1],extra_pages,prepared[-1])
     print(f'清洗及勾稽 {monotonic()-analyzed:.2f} 秒。')
     for book in supplements.values():
         print(f'{book.文件} → {book.类别}，工作表「{book.页}」，表头至第{book.表头}行，{len(book.行)}条。')
     for book in books:
         print(f'{book.文件} → {book.类别}，工作表「{book.页}」，表头至第{book.表头}行，{len(book.行)}条。')
-    print(f'科目 {len(names)} 项。待核记录 {len(prepared[3])} 条。跨表科目差异 {len(prepared[4])} 项。跨表辅助差异 {len(prepared[5])} 项。{prepared[-1]}。')
+    print(f'科目 {len(names)} 项。待核记录 {len(prepared[3])} 条。跨表科目差异 {len(prepared[4])} 项。跨表辅助差异 {len(prepared[5])} 项。'
+          f'原始全维差异 {len(复核["原始全维差异"])} 项。名称差异 {len(复核["名称差异"])} 项。'
+          f'核对范围 {len(复核["核对范围"])} 项。{prepared[-1]}。')
     if args.预检:
         for book in books:
             if book.列依据:
