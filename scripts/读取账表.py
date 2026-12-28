@@ -1,8 +1,9 @@
-"""识别 Excel 账表并统一账户组合和分列账表的读取结果。"""
+﻿"""识别 Excel 账表并统一账户组合和分列账表的读取结果。"""
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+import hashlib
 import math
 import posixpath
 import re
@@ -147,6 +148,7 @@ class 行:
     币种: str = ''
     来源位置: tuple = ()
     名称作标识: bool = False
+    后备标识: bool = False
     维度原文: str = ''
     维度项: dict = field(default_factory=dict)
     原列: dict = field(default_factory=dict)
@@ -181,6 +183,8 @@ class 表:
     发生额分组: dict | None = None
     期初核对: list = field(default_factory=list)
     原始余额行: tuple = ()
+    表头指纹: str = ""
+    年初累计: bool = False
 
     def 补公司全称(self,code,name):
         if not name:
@@ -527,6 +531,61 @@ def _列说明(columns):
                     for side in ('借方','贷方') if columns.get(side) is not None)
 
 
+def 表头指纹(grid):
+    return hashlib.sha256(repr(grid).encode('utf-8')).hexdigest()
+
+
+def 年度优先(grid, columns, period, position):
+    """同年度、同币种且表头明确时，按年度模板成对选列。"""
+    if 期间跨年(period) or 跨年期间(' '.join(文本(x) for row in grid for x in row)) or not {'借方','贷方'} <= columns.keys():
+        return '',False
+    end = len(grid)
+    labels = []
+    for col in range(max(map(len,grid))):
+        parts = [规范(row[col]) for row in grid[-5:] if col<len(row) and 有值(row[col])]
+        labels.append(''.join(dict.fromkeys(parts[-3:])))
+    annual = defaultdict(list)
+    opening = defaultdict(list)
+    chosen_currency = {币种表头(grid,end,columns[k]) for k in ('借方','贷方')}
+    if len(chosen_currency)!=1:
+        raise 输入错误(f'{position} 已选借贷列币种不一致。')
+    currency = next(iter(chosen_currency))
+    for col,label in enumerate(labels):
+        if 币种表头(grid,end,col)!=currency:
+            continue
+        if re.search('上年|去年|以前年度|同期|预算|计划|数量|单价|同比|调整前',label):
+            continue
+        side = [key for key,pat in [('借方','借方|借额|借$|debit'),('贷方','贷方|贷额|贷$|credit')] if re.search(pat,label)]
+        if re.search('年初余额|年初数|年初借|年初贷|年初金额|年初结余|年初净额|年初$|年初方向|年初借贷|年度初余额|期初年初|openingbalanceofyear',label):
+            if '方向' not in label:
+                opening['期初'+side[0] if len(side)==1 else '期初'].append(col)
+        elif re.search('本年(?:度)?(?:累计|发生|借|贷)|全年(?:度)?(?:累计|发生)|年度(?:累计|发生)|年累计|年内(?:累计|发生)|年初至今|yeartodate|ytd',label) and len(side)==1:
+            annual[side[0]].append(col)
+    changes = {}
+    for candidates,keys in ((annual,('借方','贷方')),
+                            (opening,('期初',) if '期初' in columns else ('期初借方','期初贷方'))):
+        if not candidates or not all(k in columns for k in keys):
+            continue
+        if not any(k in candidates for k in keys):
+            raise 输入错误(f'{position} 年初余额列形态与方案不一致，请按年初列重新确认。')
+        for k in keys:
+            options = candidates.get(k,[])
+            if columns[k] in options:
+                continue
+            if len(options)!=1:
+                raise 输入错误(f'{position} 年度优先取数时「{k}」不能唯一确定，请确认完整年度列。')
+            changes[k] = options[0]
+    complete = bool(annual and opening)
+    if not changes:
+        return ('年初余额和本年累计，'+_列说明(columns) if complete else ''),complete
+    updated = columns | changes
+    if len(set(updated.values()))!=len(updated):
+        raise 输入错误(f'{position} 年度选列与已确认字段重叠。')
+    detail = '、'.join(f'{k}由{get_column_letter(columns[k]+1)}改取{get_column_letter(c+1)}' for k,c in changes.items())
+    columns.update(changes)
+    return '年度优先，'+detail,complete
+
+
 def 期间跨年(period):
     text = str(period or '')
     match = re.fullmatch(r'((?:19|20)\d{2})-\d{2}~((?:19|20)\d{2})-\d{2}', text)
@@ -613,7 +672,7 @@ def 记录发生额(样本, row, code, amounts, values, groups, position, precis
     样本.append({'行': row, '位置': row.位置, '科目': code, '期初': amounts[0], '期末': amounts[3], '组': bundled})
 
 
-def 判别期初形态(rows, samples, 发生额, period='', precision=2):
+def 判别期初形态(rows, samples, 发生额, period='', precision=2, 年初累计=False):
     grouped = defaultdict(list)
     for row in rows:
         row_period = 行会计期间(row)
@@ -625,6 +684,12 @@ def 判别期初形态(rows, samples, 发生额, period='', precision=2):
     by_id = {id(item['行']): item for item in samples}
     results = []
     for (company, effective), members in grouped.items():
+        if 年初累计:
+            wrong = [r for r in members if r.金额[0]+r.金额[1]-r.金额[2]!=r.金额[3]]
+            shape = '年初表（累计式成立）' if not wrong else '年初表（累计式有差异）'
+            evidence = '；'.join(str(r.位置) for r in (wrong or members)[:3])
+            results.append((company,effective,shape,len(members),len(members)-len(wrong),None,0,evidence))
+            continue
         paired = [(row, by_id.get(id(row))) for row in members]
         if 发生额:
             valid = [item for row, item in paired
@@ -1158,11 +1223,12 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
     top_text = ' '.join(文本(v) for row in raw[:end] for v in row if isinstance(v, str))
     period = 确认报表期间(top_text, layout, f'{path.name} / {sheet.title}')
 
-    列依据 = ''
+    列依据,年初累计 = '',False
     发生额 = layout.get('发生额') or None
     发生额样本 = []
     if kind == '余额表':
-        列依据 = f'按已确认的{_列说明(columns)}读取，未改选其他列'
+        列依据,年初累计 = 年度优先(展开表头(raw[:end],merges),columns,period or period_hint,f'{path.name} / {sheet.title}')
+        列依据 = 列依据 or f'按已确认的{_列说明(columns)}读取，未改选其他列'
     width = max(max(columns.values())+1, min(12, max(map(len, raw))))
     if 发生额:
         width = max(width, max(pair[side] for pair in 发生额.values() for side in ('借方', '贷方')) + 1)
@@ -1253,6 +1319,8 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
             row = 行(pos,parts,names,amounts,分列=True,贷款行=lender,合同=contract,
                     往来冲突=conflict,银行账号=identifier('银行账号'))
             row.名称作标识 = not 有值(identifier('公司编码')) and bool(names.get(1) or (full_name and not header_code))
+            row.后备标识 = bool(supplied and not header_company and not names.get(1)
+                                 and not 有值(identifier('公司编码')))
             row.维度原文 = 文本(val('维度组合'))
             row.维度项 = 拆维度(row.维度原文,pos)
             if blank_org and company:
@@ -1344,7 +1412,8 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
             列依据 = 核对跨年发生额(
                 kept_samples, 发生额, columns, f'{path.name} / {sheet.title}', precision)
     method = '版式方案' if layout else ('分列自动识别' if split_layout else '账户组合自动识别')
-    result = 表(kind,path.name,sheet.title,end,columns,rows,totals,period,warnings,method,集团控制=controls,标注年度=表头年度(top_text),列依据=列依据)
+    result = 表(kind,path.name,sheet.title,end,columns,rows,totals,period,warnings,method,集团控制=controls,标注年度=表头年度(top_text),列依据=列依据,年初累计=年初累计)
+    result.表头指纹 = 表头指纹(展开表头(raw[:end],merges))
     result.发生额样本 = kept_samples
     result.发生额分组 = 发生额
     result.补公司全称(header_code,full_name)

@@ -1,4 +1,4 @@
-"""按正式入口核验跨表归户、Windows 文件名及集团汇总。"""
+﻿"""按正式入口核验跨表归户、Windows 文件名及集团汇总。"""
 import json
 from hashlib import sha256
 from pathlib import Path
@@ -157,9 +157,9 @@ class 分户(unittest.TestCase):
         p=subprocess.run([sys.executable,str(入口),'--输入',str(b),'--输出目录',str(self.目录),'--版式方案',str(plan)],capture_output=True,encoding='utf8')
         self.assertEqual(p.returncode,0,p.stderr)
         result=Path(p.stdout.split('成果目录：')[-1].strip())
-        self.assertEqual(self.读(next(result.glob('*_科目余额表.xlsx')))[0][6:8],(3,1))
+        self.assertEqual(self.读(next(result.glob('*_科目余额表.xlsx')))[0][6:8],(13,4))
         fields={r[3]:r[4] for r in self.读(next(result.glob('*_清洗核对.xlsx')),'字段定位')}
-        self.assertEqual((fields['借方'],fields['贷方']),('E','F'))
+        self.assertEqual((fields['借方'],fields['贷方']),('G','H'))
 
     def test_年度和月份分列时按各户年度归档(self):
         b=self.写('分列.xlsx',[
@@ -234,9 +234,9 @@ class 分户(unittest.TestCase):
             '列':{'公司':'A','科目编码':'B','科目名称':'C','期初':'D','借方':'E','贷方':'F','期末':'G'}}},ensure_ascii=False),encoding='utf-8')
         p=subprocess.run([sys.executable,str(入口),'--输入',str(b),'--输出目录',str(self.目录),'--版式方案',str(plan)],
                          capture_output=True,encoding='utf8')
-        self.assertEqual(p.returncode,0,p.stderr)
-        result=Path(p.stdout.split('成果目录：')[-1].strip())
-        self.assertEqual(self.读(next(result.glob('*_科目余额表.xlsx')))[0][6:8],(10,1))
+        self.assertNotEqual(p.returncode,0)
+        self.assertIn('年度优先',p.stderr)
+        self.assertNotIn('成果目录',p.stdout)
 
     def test_专用格式余额也取年累计(self):
         b=self.写('原生余额.xlsx',[

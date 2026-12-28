@@ -1,4 +1,4 @@
-"""合成表：表结构和选列必须来自确认后的位置，脚本不得自行判断。"""
+﻿"""合成表：表结构和选列必须来自确认后的位置，脚本不得自行判断。"""
 import json
 import subprocess
 import sys
@@ -178,7 +178,7 @@ class 模型确认列(unittest.TestCase):
         self.assertNotIn('运输设备', ''.join(str(cell) for cell in rows[0][2:4]))
         self.assertNotIn('1601', ''.join(str(cell) for cell in rows[0][2:]))
 
-    def test_只有一个维度就用该列(self):
+    def test_只有一个维度也不能用部门替代银行账户(self):
         source = self.写表('一个维度.xlsx', [
             ['日期格', '票号', '代码', '叫法', '入', '出', '户', '柜组名', '楼盘名'],
             ['2025-01-05', '001', '1002', '银行存款-人民币', 20, 0, '甲公司', '东柜', 'A楼'],
@@ -189,7 +189,8 @@ class 模型确认列(unittest.TestCase):
                    '借方': 'E', '贷方': 'F', '公司': 'G', '部门': 'H'},
         })
         rows = self.结果行(self.跑(source, '--版式方案', str(plan)), '序时账')
-        self.assertEqual(rows[0][6:10], (20, 0, None, '东柜'))
+        self.assertEqual(rows[0][6:10], (20, 0, None, None))
+        self.assertIn('东柜',rows[0][13:])
         self.assertNotIn('A楼', ''.join(str(cell) for cell in rows[0]))
         self.assertNotIn('人民币', str(rows[0][9]))
 

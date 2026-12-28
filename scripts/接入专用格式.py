@@ -1,4 +1,4 @@
-"""把专用格式主表、辅助明细和辅助余额转换为统一账表。"""
+﻿"""把专用格式主表、辅助明细和辅助余额转换为统一账表。"""
 import csv
 import re
 from collections import Counter, defaultdict
@@ -12,7 +12,7 @@ from openpyxl.utils.datetime import WINDOWS_EPOCH
 from openpyxl.utils.cell import get_column_letter
 
 from 读取账表 import (
-    位置, 展开表头, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头单位, 表头年度, 确认报表期间, 解析科目级次,
+    位置, 展开表头, 表头指纹, 年度优先, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头单位, 表头年度, 确认报表期间, 解析科目级次,
     行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 分列数据, 余额方向, 核实分录日期, 会计年月, 累计标签, _列说明,
     金额文字, 记下确认维度, 核对跨年发生额, 记录发生额, 期间跨年, 净额毛额差额说明, 待查公式列,
 )
@@ -329,7 +329,9 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
     header_code,full_name = 表头单位(raw[:end])
     company = header_code or full_name
     period = 确认报表期间(tops, layout, prefix)
-    列依据 = '' if is_journal else f'按已确认的{_列说明(columns)}读取，未改选其他列'
+    列依据,年初累计 = ('',False) if is_journal else 年度优先(grid,columns,period or period_hint,prefix)
+    if not is_journal and not 列依据:
+        列依据 = f'按已确认的{_列说明(columns)}读取，未改选其他列'
     result, warnings, totals = [], [], []
     发生额样本 = []
     发生额 = (layout or {}).get('发生额')
@@ -475,9 +477,10 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
     if not is_journal and 期间跨年(period or period_hint):
         列依据 = 核对跨年发生额(发生额样本, 发生额, columns, prefix, precision)
     method = f'专用格式{kind}'
-    book = 表(kind,path.name,title,end,columns,result,totals,period,warnings,method,[],len(result),标注年度=表头年度(tops),列依据=列依据)
+    book = 表(kind,path.name,title,end,columns,result,totals,period,warnings,method,[],len(result),标注年度=表头年度(tops),列依据=列依据,年初累计=年初累计)
     book.发生额样本 = 发生额样本
     book.发生额分组 = 发生额
+    book.表头指纹 = 表头指纹(grid)
     book.补公司全称(header_code,full_name)
     return book
 
@@ -725,11 +728,11 @@ def 选定来源(books,supplements,rules,names):
     for book in (*books,*supplements.values()):
         for row in book.行:
             key = row.编码[0],row.编码[3]
-            if row.辅助记录 and 采用维度(row,rules[key[1]],names[key[1]]):
+            if row.辅助记录 and 采用维度(row,rules.get(key,rules[key[1]]),names[key[1]]):
                 options[key].add(规范(row.辅助记录[0]))
     chosen = {}
     for key,labels in options.items():
-        rule = rules[key[1]]
+        rule = rules.get(key,rules[key[1]])
         if len(labels)>1:
             preferred = {'loan':('贷款银行','贷款行','借款银行','银行账户'),'interest':('贷款银行','贷款行','借款银行','银行账户'),
                          3:('部门','成本中心'),5:('银行账户','银行账号'),8:('往来单位',)}.get(rule[1],())
@@ -747,7 +750,7 @@ def 整理分录(journal, extra, rules, names, chosen):
     attached = 匹配流水(journal,extra)
     for row in journal.行:
         scope = row.编码[0],row.编码[3]
-        rule = rules[scope[1]]
+        rule = rules.get(scope,rules[scope[1]])
         items = list(attached.get(id(row),()))
         if row.辅助记录:
             same = [item for item in items if 规范(item.辅助记录[0]) == 规范(row.辅助记录[0])]
@@ -834,7 +837,7 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, p
     candidate_codes = {code for _,code in journal_parts}
     balance.控制合计 = 汇总((row for row in controls.values() if row.末级),4)
     for key,base in controls.items():
-        rule = rules[key[1]]
+        rule = rules.get(key,rules[key[1]])
         base.辅助指定 = '','',''
         output.append(base)
         记录(balance,'科目汇总',base,base)

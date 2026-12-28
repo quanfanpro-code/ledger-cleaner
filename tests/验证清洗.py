@@ -1,4 +1,4 @@
-from pathlib import Path
+﻿from pathlib import Path
 import csv
 import json
 import subprocess
@@ -270,7 +270,12 @@ class 清洗行为(unittest.TestCase):
         result = self.run_skill(files=[self.journal])
         rows = self.load_rows(result,'序时账')
         self.assertEqual(rows[1][8:10],('B01','示例银行城东支行'))
-        self.assertEqual(rows[2][8:10],('开发01',None))
+        self.assertEqual(rows[2][8:10],(None,'贷款银行待核'))
+        book = load_workbook(next(result.glob('*_序时账.xlsx')),read_only=True,data_only=True)
+        try:
+            self.assertIn('开发01',list(book['序时账'].values)[2][13:])
+        finally:
+            book.close()
 
     def test_多公司同表按公司拆分输出(self):
         book = Workbook()
