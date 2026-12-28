@@ -1,4 +1,4 @@
-﻿"""把专用格式主表、辅助明细和辅助余额转换为统一账表。"""
+"""把专用格式主表、辅助明细和辅助余额转换为统一账表。"""
 import csv
 import re
 from collections import Counter, defaultdict
@@ -421,10 +421,9 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
             if len(parsed) != 2 or not 有值(parsed[0]):
                 raise 输入错误(f'{pos} 的合并辅助信息没有可识别的维度。')
             dim,aux_name = parsed
-            if not 有值(aux_name):
+            if not 有值(aux_name) and not is_journal:
                 warnings.append((pos,'历史辅助项目为空','沿用源行金额，辅助项目待核'))
-                if not is_journal:
-                    dim,aux_name = 未列明,未列明
+                dim,aux_name = 未列明,未列明
         if is_aux and not (有值(dim) and 有值(aux_name)):
             raise 输入错误(f'{pos} 缺少核算项目类型或名称。')
         if 有值(dim) and 有值(aux_name):
@@ -558,6 +557,9 @@ def 有据分拆(amount, parts):
 
 
 def 匹配流水(book, extra):
+    cached = getattr(book, '流水匹配缓存', None)
+    if cached is not None and cached[0] is extra:
+        return cached[1]
     attached = defaultdict(list)
     if not extra:
         return attached
@@ -627,6 +629,22 @@ def 匹配流水(book, extra):
                 book.警示.append((item.位置,'原表未区分分录','原分录分别保留；该对象金额已保存在辅助匹配，仅归属到凭证'))
             break
         pending = rest
+    book.流水匹配缓存 = (extra, attached)
+    return attached
+
+
+def 标注配套候选(journal, extra):
+    """按分录预匹配配套明细并复用缓存，把本笔配套维度写成行级候选供行规则使用。"""
+    attached = 匹配流水(journal, extra)
+    for row in journal.行:
+        group = {}
+        for item in attached.get(id(row), ()):
+            group.setdefault(item.辅助记录[0], item.辅助记录[1:])
+        if not group:
+            continue
+        if row.辅助记录:
+            group.setdefault(row.辅助记录[0], row.辅助记录[1:])
+        row.配套候选 = group
     return attached
 
 
@@ -723,31 +741,64 @@ def 维度资料(books, supplements):
     return dimensions
 
 
-def 选定来源(books,supplements,rules,names):
-    options = defaultdict(set)
-    for book in (*books,*supplements.values()):
+def 余额维度选择(all_books, rules, names):
+    """余额多套独立明细只选一套，不跨维度拼行；返回 {公司科目: (默认标签或None, 有序候选标签)}。"""
+    from 批量判断 import 客商候选标签  # 局部导入，避免与批量判断顶层引用形成循环
+    rows_by_key = defaultdict(list)
+    for book in all_books:
+        if book.类别 not in ('余额表','核算项目余额表'):
+            continue
         for row in book.行:
-            key = row.编码[0],row.编码[3]
-            if row.辅助记录 and 采用维度(row,rules.get(key,rules[key[1]]),names[key[1]]):
-                options[key].add(规范(row.辅助记录[0]))
+            if row.辅助记录 and row.辅助记录[0] and row.辅助记录[0] != 未列明:
+                rows_by_key[(row.编码[0],row.编码[3])].append(row)
+    result = {}
+    for key, rows in rows_by_key.items():
+        rule = rules.get(key, rules.get(key[1]))
+        if not rule:
+            continue
+        title = names.get(key[1], rows[0].名称.get(4, ''))
+        labels = sorted({r.辅助记录[0] for r in rows})
+        partner = 客商候选标签(labels, title)
+        if partner is not None:
+            pool = tuple(sorted(partner))
+            picked_rule = rules.get((key[0], key[1], pool))
+            if picked_rule and picked_rule[0] in pool:
+                label = picked_rule[0]
+            else:
+                label = pool[0] if len(pool) == 1 else None
+            result[key] = (label, pool)
+            continue
+        matching = sorted({r.辅助记录[0] for r in rows if 采用维度(r, rule, title)})
+        pool = matching or labels
+        candidates = tuple(pool)
+        picked_rule = rules.get((key[0], key[1], candidates))
+        if picked_rule and picked_rule[0] in pool:
+            result[key] = (picked_rule[0], candidates)
+            continue
+        preferred = {'loan':('贷款银行','贷款行','借款银行','银行账户'),'interest':('贷款银行','贷款行','借款银行','银行账户'),
+                     3:('部门','成本中心'),5:('银行账户','银行账号'),8:('往来单位',)}.get(rule[1],())
+        fixed = next((label for label in preferred if label in pool), None)
+        label = fixed
+        if label is None and len(pool) == 1:
+            label = pool[0]
+        result[key] = (label, candidates)
+    return result
+
+
+def 选定来源(books,supplements,rules,names):
     chosen = {}
-    for key,labels in options.items():
-        rule = rules.get(key,rules[key[1]])
-        if len(labels)>1:
-            preferred = {'loan':('贷款银行','贷款行','借款银行','银行账户'),'interest':('贷款银行','贷款行','借款银行','银行账户'),
-                         3:('部门','成本中心'),5:('银行账户','银行账号'),8:('往来单位',)}.get(rule[1],())
-            match = next((label for label in preferred if label in labels),None)
-            if not match:
-                raise 输入错误(f'科目 {key[1]} 有多个同类辅助维度：{"、".join(sorted(labels))}。需要确定采用哪一列。')
-            chosen[key] = match
-        else:
-            chosen[key] = next(iter(labels))
+    for key,(label,candidates) in 余额维度选择((*books,*supplements.values()),rules,names).items():
+        if label is None:
+            raise 输入错误(f'科目 {key[1]} 有多个同类辅助维度：{"、".join(candidates)}。需要确定采用哪一列。')
+        chosen[key] = 规范(label)
     return chosen
 
 
 def 整理分录(journal, extra, rules, names, chosen):
+    from 批量判断 import 行有效规则  # 局部导入，避免与批量判断顶层引用形成循环
     selected_parts = defaultdict(list)
-    attached = 匹配流水(journal,extra)
+    attached = 标注配套候选(journal, extra)
+    专用代码 = {row.编码[3] for row in journal.行} if journal.补充核对 is not None else set()
     for row in journal.行:
         scope = row.编码[0],row.编码[3]
         rule = rules.get(scope,rules[scope[1]])
@@ -767,15 +818,37 @@ def 整理分录(journal, extra, rules, names, chosen):
         for group in by_dim.values():
             if 汇总(group,2) != row.金额 and not 有据分拆(row.金额,group):
                 raise 输入错误(f'{row.位置} 的「{group[0].辅助记录[0]}」明细借贷额无法与原分录对应，辅助行：{group[0].位置}。')
+        loan_rule = rule[1] in ('loan','interest')
+        per_row = bool(getattr(row, '配套候选', None))
+        if loan_rule and per_row:
+            dims_here = set(row.配套候选)
+            if ({d for d in dims_here if d in ('客户','往来客户','供应商','供货商')}
+                    or (dims_here and all(维度来源(d) == 3 for d in dims_here))):
+                loan_rule = False
+        label = None
+        picked = None
+        if not loan_rule and per_row:
+            picked = 行有效规则(row, rules, 专用代码)
+            if picked and picked[1] != '维度待核' and picked[0] != '待判断' and picked[1].startswith('维度:'):
+                label = picked[1][3:]
+            elif picked is None and len(by_dim) == 1:
+                label = next(iter(by_dim.values()))[0].辅助记录[0]
+            elif scope in chosen:
+                label = chosen[scope]
+            if label is None and picked is not None and (picked[1] == '维度待核' or picked[0] == '待判断'):
+                raise 输入错误(f'{row.位置} 科目 {scope[1]} 的辅助维度候选（{"、".join(sorted(by_dim))}）尚未选定，请提供判断目录完成判断。')
         selected = []
         audit_rows = []
         for item in items:
-            keep = 规范(item.辅助记录[0]) == chosen.get(scope) and 采用维度(item,rule,names[scope[1]])
+            if loan_rule or not per_row:
+                keep = 采用维度(item,rule,names[scope[1]]) and (scope not in chosen or 规范(item.辅助记录[0]) == 规范(chosen[scope]))
+            else:
+                keep = label is not None and 规范(item.辅助记录[0]) == 规范(label)
             记录(journal,'分录辅助已选' if keep else '分录其他维度',row,item)
             if keep:
                 selected.append(item)
                 audit_rows.append(len(journal.补充核对)-1)
-            if rule[1] in ('loan','interest') and '合同' in item.辅助记录[0]:
+            if loan_rule and '合同' in item.辅助记录[0]:
                 contract = item.辅助记录[1] or item.辅助记录[2]
                 if row.合同 and row.合同 != contract:
                     raise 输入错误(f'{row.位置} 对应多个借款合同，无法唯一匹配贷款行。')
@@ -787,10 +860,12 @@ def 整理分录(journal, extra, rules, names, chosen):
             direct = (token if 有值(token) else '',row.名称.get(segment,''))
         elif segment in ('loan','interest'):
             direct = row.贷款行
-        if not 有值(direct[1]) and row.辅助记录 and 规范(row.辅助记录[0])==chosen.get(scope) and 采用维度(row,rule,names[scope[1]]):
+        if not loan_rule and label and segment != 维度来源(label):
+            direct = ('','')
+        if not 有值(direct[1]) and label and row.辅助记录 and 规范(row.辅助记录[0])==规范(label):
             direct = row.辅助记录[1:]
         if 有值(direct[1]):
-            label = chosen.get(scope) or rule[0]
+            label = label or chosen.get(scope) or rule[0]
             codes = {v for v in [direct[0],*(x.辅助记录[1] for x in selected)] if 有值(v)}
             if len(codes)>1 or any(规范(x.辅助记录[2])!=规范(direct[1]) for x in selected):
                 raise 输入错误(f'{row.位置} 序时账与辅助序时账登记的对象不同。')
@@ -805,17 +880,18 @@ def 整理分录(journal, extra, rules, names, chosen):
             记录(journal,'原分录直接登记的辅助对象',row,selected[0])
         if not selected:
             continue
+        row.选定标签 = selected[0].辅助记录[0]
         if len({规范(item.辅助记录[0]) for item in selected}) > 1:
             raise 输入错误(f'{row.位置} 有多个符合规则的辅助维度，请确认应使用哪一项。')
         objects = sorted({(item.辅助记录[1],item.辅助记录[2]) for item in selected})
         warning = '辅助明细只覆盖部分分录金额，分项金额见辅助匹配' if 汇总(selected,2) != row.金额 else ''
         if len(objects) == 1:
             token,name = objects[0]
-            if rule[1] in ('loan','interest'):
+            if loan_rule:
                 row.贷款行 = token,name
             else:
                 row.辅助指定 = token,name,warning
-        elif rule[1] in ('loan','interest'):
+        elif loan_rule:
             row.辅助指定 = '','贷款银行待核','同一条分录对应多个贷款银行，请核对贷款归属'
         else:
             tokens = '；'.join(token or '未登记编码' for token,_ in objects) if any(token for token,_ in objects) else ''
@@ -846,7 +922,7 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, p
         items = details.get(key,[])
         selected, unclassified = [], []
         for item in items:
-            keep = 规范(item.辅助记录[0]) == chosen.get(key) and 采用维度(item,rule,names[key[1]])
+            keep = chosen.get(key) is not None and 规范(item.辅助记录[0]) == chosen.get(key)
             status = '余额辅助已选' if keep else ('原表未列明余额' if item.辅助记录[0] == 未列明 else '余额其他维度')
             记录(balance,status,base,item)
             if keep:

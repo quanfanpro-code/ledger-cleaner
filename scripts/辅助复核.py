@@ -4,6 +4,8 @@ import re
 from collections import defaultdict
 from decimal import Decimal
 
+from 批量判断 import 行有效规则, _有效对
+
 缺项展示词 = {'未列明辅助项目', '未列明项目', '未标明维度', '辅助维度待核'}
 银行规则名 = {'银行账户（名称和账号）', '结算账户'}
 分段字段 = ((3, '部门'), (5, '子科目'), (6, '产品'), (7, '项目'), (8, '往来'), (9, '银行'))
@@ -62,6 +64,7 @@ def _主维度(dims, 辅助记录, 行类型, rule, 维度来源, 分列=()):
 
 def 保存快照(books, rules, 取维度, 维度来源):
     """在应用辅助改写行类型、拆分行和金额前保存纯数据快照。"""
+    专用代码 = {row.编码[3] for book in books if getattr(book, '补充核对', None) is not None for row in book.行}
     snapshots = []
     for book in books:
         kind = book.类别
@@ -69,8 +72,9 @@ def 保存快照(books, rules, 取维度, 维度来源):
         for row in book.行:
             company, code = row.编码[0], row.编码[3]
             rule = rules.get((company, code)) or rules.get(code)
-            dims = {label: [(c or '', n or '') for c, n in pairs]
-                    for label, pairs in 取维度(row).items() if pairs}
+            rule = 行有效规则(row, rules, 专用代码) or rule
+            dims = {label: clean for label, pairs in 取维度(row).items()
+                    if (clean := [(c or '', n or '') for c, n in pairs if _有效对((c, n))])}
             分列 = [(label, (row.编码[seg - 1] if seg - 1 < len(row.编码) else '', row.名称.get(seg, '')))
                     for seg, label in 分段字段]
             role, main_label, pair = _主维度(dims, row.辅助记录, row.行类型, rule, 维度来源, 分列)
@@ -106,7 +110,7 @@ def 保存快照(books, rules, 取维度, 维度来源):
             })
         snapshots.append({
             '类别': kind, '期间': book.期间 or '', '文件': book.文件,
-            '专用': book.补充核对 is not None, '行': items,
+            '专用': getattr(book, '补充核对', None) is not None, '行': items,
             '角色键': {label: _角色键(label, 维度来源) for item in items for label in item['dims']},
         })
     return snapshots

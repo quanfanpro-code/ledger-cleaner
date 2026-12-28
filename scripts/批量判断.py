@@ -6,7 +6,7 @@ from time import monotonic, sleep
 from uuid import uuid4
 
 from 读取账表 import 输入错误, 有值
-from 接入专用格式 import 维度来源, 采用维度
+from 接入专用格式 import 维度来源, 采用维度, 余额维度选择
 
 
 def 输入指纹(paths):
@@ -19,31 +19,205 @@ def 输入指纹(paths):
 
 
 def 候选列(row):
-    if row.维度项:
-        return row.维度项
-    if row.辅助记录 and row.辅助记录[0]:
-        return {row.辅助记录[0]:row.辅助记录[1:]}
-    return {k:v for k,v in row.原列.items() if k not in ('合同编码','辅助记录')}
+    配套 = getattr(row, '配套候选', None)
+    if 配套 is not None:
+        return dict(配套)
+    if getattr(row,'原始组合',''):
+        result = {}
+        for i,label in {3:'部门',5:'子科目',6:'产品',7:'项目',8:'往来',9:'银行'}.items():
+            pair = (row.编码[i-1],row.名称.get(i,''))
+            if i == 7 and (str(pair[0]).strip() == '9999' or row.名称.get(i) == '重分类-项目段'):
+                continue
+            if 有值(pair[0]) or 有值(pair[1]):
+                result[label] = pair
+        return result
+    维度项 = getattr(row,'维度项',None)
+    if 维度项:
+        return 维度项
+    辅助记录 = getattr(row,'辅助记录',None)
+    if 辅助记录 and 辅助记录[0]:
+        return {辅助记录[0]:辅助记录[1:]}
+    return {k:v for k,v in (getattr(row,'原列',None) or {}).items() if k not in ('合同编码','辅助记录')}
+
+
+非争用标签 = {'银行名称','银行名','合同','合同编码','合同名称','合同编号'}
+占位值 = {'-','--','—','——','/','\\','无','空','（空）','(空)','暂无','n/a','null','none'}
+优先标签 = {7:('项目','工程项目'),8:('往来单位','客商','往来对象'),
+            5:('银行账户','银行账号'),3:('部门','成本中心'),6:('物料','商品')}
+
+
+def _有效对(pair):
+    values = pair if isinstance(pair,(list,tuple)) else (pair,)
+    return any(有值(x) and str(x).strip().lower() not in 占位值 for x in values)
+
+
+def _十段配对(row, source):
+    """十段银行/借款配对仅在原组合含真实银行、往来贷款行、合同利息或存款子科目时保留。"""
+    if source not in (5,9,'loan','interest'):
+        return False
+    编码, 名称 = row.编码, row.名称
+    if _有效对((编码[8],名称.get(9,''))) or _有效对((编码[7],名称.get(8,''))):
+        return True
+    if source == 'interest' and not (str(编码[6]).strip() == '9999' or 名称.get(7) == '重分类-项目段'):
+        return _有效对((编码[6],名称.get(7,'')))
+    return source == 5 and _有效对((编码[4],名称.get(5,'')))
+
+
+def 客商候选标签(labels, title):
+    """真实客户/供应商标签优先；返回 None 表示没有真实客户或供应商标签。"""
+    customers = {k for k in labels if k in ('客户','往来客户')}
+    suppliers = {k for k in labels if k in ('供应商','供货商')}
+    if not (customers or suppliers):
+        return None
+    if customers and suppliers:
+        text = str(title or '')
+        if any(w in text for w in ('应收','预收')) and not any(w in text for w in ('应付','预付')):
+            return customers
+        if any(w in text for w in ('应付','预付')) and not any(w in text for w in ('应收','预收')):
+            return suppliers
+        return customers | suppliers
+    return customers or suppliers
+
+
+def 行候选(row, rule, title):
+    """返回本行可直接争用的排序标签元组；客户/供应商优先，其余按规则来源收窄。"""
+    辅助记录 = getattr(row,'辅助记录',None)
+    配套 = getattr(row,'配套候选',None)
+    原标签 = 配套 is not None or bool(getattr(row,'维度项',None) or 辅助记录)
+    valued = {label:pair for label,pair in 候选列(row).items()
+              if label and (原标签 or label not in 非争用标签) and _有效对(pair)}
+    if '银行账号' in valued:
+        valued.pop('银行',None)
+    if not valued:
+        return ()
+    labels = set(valued)
+    partner = 客商候选标签(labels, title)
+    if partner is not None:
+        labels = partner
+    else:
+        source = rule[1] if rule else None
+        if isinstance(source,int):
+            matched = {k for k in labels if 维度来源(k) == source and
+                       (not 辅助记录 or 采用维度(row,rule,title))}
+            fixed = next((k for k in 优先标签.get(source,()) if k in matched),None)
+            labels = {fixed} if fixed else matched
+        elif source in ('loan','interest'):
+            if getattr(row,'原始组合',''):
+                if _十段配对(row, source):
+                    return ()
+            else:
+                explicit = {k for k in labels if k in ('贷款行','贷款银行','借款银行')}
+                loan = getattr(row,'贷款行',None)
+                bank_ok = not (loan and len(loan)>1 and 有值(loan[1]))
+                labels = explicit or ({k for k in labels if k=='金融机构' and bank_ok})
+        elif isinstance(source,str) and source.startswith(('维度:','专用格式:')):
+            target = source.split(':',1)[1]
+            labels = {k for k in labels if k == target}
+        # literal 与 维度待核 不限制标签范围
+    return tuple(sorted(labels or set(valued)))
+
+
+def 行有效规则(row, rules, 专用代码=()):
+    """普通行有行级候选时返回行级规则；专用配套、公司指定及原银行、合同借款配对路径返回 None。"""
+    company, code = row.编码[0], row.编码[3]
+    base = rules.get(code)
+    source = base[1] if base and len(base) > 1 else None
+    if ((code in 专用代码 and getattr(row, '配套候选', None) is None) or row.行类型 == '待核辅助'
+            or (company,code) in rules
+            or (isinstance(source,str) and source.startswith('专用配套:'))):
+        return None
+    if getattr(row,'原始组合','') and _十段配对(row, source):
+        return None
+    title = row.名称.get(4,'')
+    cands = 行候选(row,base,title)
+    if not cands:
+        return None
+    if source in (5,9) and all(维度来源(k) == source for k in cands):
+        return None
+    return 行规则(row,rules,title)
+
+
+def 行规则(row, rules, title):
+    company,code = row.编码[0],row.编码[3]
+    rule = rules.get(code)
+    cands = 行候选(row,rule,title)
+    if not cands:
+        return rules.get((company,code),rule)
+    if len(cands)==1:
+        label = cands[0]
+        return label,'维度:'+label,'本行实取'
+    return rules.get((company,code,cands),(rule[0] if rule else '待判断','维度待核','本行多候选待交接'))
+
+
+def _事项键(item):
+    if '候选元组' in item and item['候选元组'] is not None:
+        return item['公司'],item['科目编码'],tuple(item['候选元组'])
+    return item['公司'],item['科目编码']
+
+
+def _证据明细(rows, labels, precision):
+    evidence = {}
+    for book,row in rows:
+        period = row.期间 or book.期间 or row.年份
+        stats = evidence.setdefault((book.类别,period),
+            {'表种':book.类别,'期间':period,'总行数':0,'多候选行数':0,'维度':{}})
+        stats['总行数'] += 1
+        hits = 0
+        for label,pair in 候选列(row).items():
+            if label not in labels or not any(有值(x) for x in pair):
+                continue
+            hits += 1
+            rec = stats['维度'].setdefault(label,{'行数':0,'借方':0,'贷方':0,
+                     '样例':list(pair),'位置':str(row.位置)})
+            rec['行数'] += 1
+            debit,credit = row.金额 if len(row.金额)==2 else row.金额[1:3]
+            rec['借方'] += debit
+            rec['贷方'] += credit
+        stats['多候选行数'] += hits>1
+    for stats in evidence.values():
+        for rec in stats['维度'].values():
+            rec['覆盖率'] = f"{rec['行数']/stats['总行数']:.2%}"
+            for side in ('借方','贷方'):
+                value = rec[side]
+                whole,part = divmod(abs(value),10**precision)
+                rec[side] = ('-' if value<0 else '')+str(whole)+(f'.{part:0{precision}d}' if precision else '')
+    return list(evidence.values())
 
 
 def 汇集疑点(books, rules, names, precision):
     grouped = defaultdict(list)
+    legacy = defaultdict(list)
     for book in books:
+        if book.类别 in ('核算项目明细表','核算项目余额表'):
+            continue
         for row in book.行:
             key = row.编码[0],row.编码[3]
-            if key[1] not in rules or row.行类型 == '科目汇总':
+            if (key[1] not in rules or row.行类型 == '科目汇总'
+                    or (row.行类型 == '辅助明细' and row.辅助记录 and book.补充核对 is not None)):
                 continue
             source = rules[key[1]][1]
-            if source == '维度待核' or isinstance(source,int) or source in ('loan','interest'):
-                grouped[key].append((book,row))
+            # 预先指定公司科目规则或专用配套来源保留原两元键流程，不跨行选择独立维度。
+            if key in rules or (isinstance(source,str) and source.startswith('专用配套:')):
+                if source == '维度待核' or isinstance(source,int) or source in ('loan','interest'):
+                    legacy[key].append((book,row))
+                continue
+            cands = 行候选(row,rules[key[1]],names[key[1]])
+            grouped[key+(cands,)].append((book,row))
     items = []
-    for (company,code),rows in sorted(grouped.items()):
+    for (company,code,cands),rows in sorted(grouped.items()):
+        if len(cands) < 2:
+            continue
+        title,source = rules[code][:2]
+        items.append({'编号':len(items)+1,'公司':company,'科目编码':code,'科目名称':names[code],
+                      '已有规则':title if source!='维度待核' else None,
+                      '可选':list(cands),'候选元组':list(cands),
+                      '证据':_证据明细(rows,set(cands),precision)})
+    for (company,code),rows in sorted(legacy.items()):
         title,source = rules[code][:2]
         labels = set()
         for book,row in rows:
             candidates = 候选列(row)
             if source in ('loan','interest'):
-                # 金融机构只是借款银行的后备同义角色；本行已有明确贷款银行时只算明确项。
                 explicit = {k for k,pair in candidates.items()
                             if k in ('贷款行','贷款银行','借款银行') and any(有值(x) for x in pair)}
                 for label,pair in candidates.items():
@@ -60,41 +234,35 @@ def 汇集疑点(books, rules, names, precision):
                     labels.add(label)
         if not labels or (source != '维度待核' and len(labels)<2):
             continue
-        preferred = {7:('项目','工程项目'),8:('往来单位','客商','往来对象'),
-                     5:('银行账户','银行账号'),3:('部门','成本中心'),6:('物料','商品')}
-        fixed = next((k for k in preferred.get(source,()) if k in labels),None)
+        fixed = next((k for k in 优先标签.get(source,()) if k in labels),None)
         if fixed or len(labels)==1:
             label = fixed or next(iter(labels))
             rules[company,code] = (label,'维度:'+label,'按已有优先规则' if fixed else '本户唯一原始维度')
             continue
-        evidence = {}
-        for book,row in rows:
-            period = row.期间 or book.期间 or row.年份
-            stats = evidence.setdefault((book.类别,period),
-                {'表种':book.类别,'期间':period,'总行数':0,'多候选行数':0,'维度':{}})
-            stats['总行数'] += 1
-            hits = 0
-            for label,pair in 候选列(row).items():
-                if not any(有值(x) for x in pair):
-                    continue
-                hits += label in labels
-                rec = stats['维度'].setdefault(label,{'行数':0,'借方':0,'贷方':0,
-                         '样例':list(pair),'位置':str(row.位置)})
-                rec['行数'] += 1
-                debit,credit = row.金额 if len(row.金额)==2 else row.金额[1:3]
-                rec['借方'] += debit
-                rec['贷方'] += credit
-            stats['多候选行数'] += hits>1
-        for stats in evidence.values():
-            for rec in stats['维度'].values():
-                rec['覆盖率'] = f"{rec['行数']/stats['总行数']:.2%}"
-                for side in ('借方','贷方'):
-                    value = rec[side]
-                    whole,part = divmod(abs(value),10**precision)
-                    rec[side] = ('-' if value<0 else '')+str(whole)+(f'.{part:0{precision}d}' if precision else '')
         items.append({'编号':len(items)+1,'公司':company,'科目编码':code,'科目名称':names[code],
                       '已有规则':title if source!='维度待核' else None,
-                      '可选':sorted(labels),'证据':list(evidence.values())})
+                      '可选':sorted(labels),'证据':_证据明细(rows,labels,precision)})
+    balance_books = [b for b in books if b.类别 in ('余额表','核算项目余额表') and b.补充核对 is not None]
+    for (company,code),(label,candidates) in sorted(余额维度选择(balance_books,rules,names).items()):
+        if label is not None or len(candidates) < 2:
+            continue
+        rows = [(book,row) for book in balance_books for row in book.行
+                if (row.编码[0],row.编码[3]) == (company,code) and row.辅助记录 and row.辅助记录[0] in candidates]
+        rule = rules.get((company,code),rules[code])
+        items.append({'编号':len(items)+1,'公司':company,'科目编码':code,'科目名称':names.get(code,code),
+                      '已有规则':rule[0] if rule[1] != '维度待核' else None,
+                      '可选':list(candidates),'候选元组':list(candidates),
+                      '证据':_证据明细(rows,set(candidates),precision)})
+    merged = {}
+    for item in items:
+        key = _事项键(item)
+        if key in merged:
+            merged[key]['证据'].extend(item['证据'])
+        else:
+            merged[key] = item
+    items = list(merged.values())
+    for i,item in enumerate(items,1):
+        item['编号'] = i
     return items
 
 
@@ -108,8 +276,11 @@ def 交接(directory, seconds, items, rules, paths, fingerprint, review):
         raise 输入错误('判断目录已有交接文件，请为本次运行使用新目录。')
     directory.mkdir(parents=True,exist_ok=True)
     payload = {'批次':ticket,'输入指纹':fingerprint,'事项':items}
-    with request.open('x',encoding='utf-8-sig') as f:
+    # 先写临时文件再改名交接，避免读取方读到写了一半的清单
+    staging = directory/(ticket+'.tmp')
+    with staging.open('x',encoding='utf-8-sig') as f:
         json.dump(payload,f,ensure_ascii=False)
+    staging.rename(request)
     print(f'待判断 {len(items)} 项，清单在 {request}，请在 {seconds} 秒内写入 {reply}',flush=True)
     start = monotonic()
     while True:
@@ -143,7 +314,7 @@ def 交接(directory, seconds, items, rules, paths, fingerprint, review):
         if origin not in ('Agent','用户确认'):
             raise 输入错误(f'第 {num} 项来源应为 Agent 或用户确认。')
         basis = (item['已有规则'] or '无既定类别')+'，'+origin+'判断，'+reason.strip()
-        rules[item['公司'],item['科目编码']] = (label or '待判断','维度:'+label if label else '维度待核',basis)
+        rules[_事项键(item)] = (label or '待判断','维度:'+label if label else '维度待核',basis)
     return monotonic()-start
 
 
@@ -154,9 +325,9 @@ def 规则明细(rules,names):
             r = rules[code]
             yield code,names[code],r[0],r[-1],None
     for key in sorted(k for k in rules if isinstance(k,tuple)):
-        company,code = key
+        company,code = key[0],key[1]
         r = rules[key]
-        yield code,names[code],r[0],r[-1],company
+        yield code,names.get(code,code),r[0],r[-1],company
 
 def 写资料(directory, name, data):
     directory.mkdir(parents=True,exist_ok=True)
@@ -206,15 +377,24 @@ def 保存版式(books, layouts):
 
 
 def 判断条件(item):
-    return {k:item[k] for k in ('公司','科目编码','科目名称','已有规则','可选')} | {
-        '原维度':sorted({label for e in item['证据'] for label in e['维度']})}
+    evidence = [{'表种':e['表种'],'期间':e['期间'],
+                 '维度':{label:{'样例':rec['样例'],'覆盖率':rec['覆盖率']}
+                         for label,rec in e['维度'].items()}}
+                for e in item['证据']]
+    result = {k:item[k] for k in ('公司','科目编码','科目名称','已有规则','可选')} | {
+        '原维度':sorted({label for e in item['证据'] for label in e['维度']}),
+        '证据指纹':hashlib.sha256(json.dumps(evidence,ensure_ascii=False,
+                   sort_keys=True).encode('utf-8')).hexdigest()}
+    if '候选元组' in item:
+        result['候选元组'] = list(item['候选元组'])
+    return result
 
 
 def 复用判断(items, prior, rules):
-    saved = {(x['公司'],x['科目编码']):x for x in prior}
+    saved = {_事项键(x):x for x in prior}
     pending = []
     for item in items:
-        key = item['公司'],item['科目编码']
+        key = _事项键(item)
         old = saved.get(key)
         if (not old or old.get('选择') not in item['可选']
                 or not all(old.get(k)==v for k,v in 判断条件(item).items())):
@@ -228,6 +408,6 @@ def 复用判断(items, prior, rules):
 def 已验证方案(templates,items,rules):
     selected = []
     for item in items:
-        rule = rules[item['公司'],item['科目编码']]
+        rule = rules.get(_事项键(item)) or rules[item['公司'],item['科目编码']]
         selected.append(判断条件(item) | {'选择':rule[0],'依据':rule[-1]})
     return {'版本':1,'原表':templates,'判断':selected}

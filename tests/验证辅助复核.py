@@ -10,7 +10,7 @@ class 辅助复核(unittest.TestCase):
         self.f = fixtures.批量判断()
         self.f.setUp()
 
-    def test_借款金融机构后备取名称且非借款不取(self):
+    def test_借款与非借款仅有金融机构均取原名(self):
         f = self.f
         f.原表('序时账',[
             ['短期借款','2001','金融机构:海风农村信用社',10,0,'2025-01-01','1','甲厂'],
@@ -21,10 +21,12 @@ class 辅助复核(unittest.TestCase):
         loan = next(r for r in rows if r[4]=='2001')
         self.assertIsNone(loan[8])
         self.assertEqual(loan[9],'海风农村信用社')
+        self.assertEqual(loan[6:8],(10,0))
         expense = next(r for r in rows if r[4]=='6601')
         self.assertIsNone(expense[8])
-        self.assertNotEqual(expense[9],'海风农村信用社')
-        pending = [r for r in f.结果('清洗核对','待核记录')[1:] if r[2]=='2001']
+        self.assertEqual(expense[9],'海风农村信用社')
+        self.assertEqual(expense[6:8],(5,0))
+        pending = [r for r in f.结果('清洗核对','待核记录')[1:] if r[2] in ('2001','6601')]
         self.assertEqual(pending,[])
 
     def test_借款已有明确贷款行优先于金融机构(self):
@@ -322,7 +324,7 @@ class 辅助分类转入与主辅助核查(unittest.TestCase):
         finally:
             wb.close()
 
-    def test_四项全零整科目无辅助与局部缺项分类且不动其它警示(self):
+    def test_部门直取与无辅助不进说明待核且全零不计凭证不平保留(self):
         f = self.f
         f.原表('序时账', [
             ['销售费用', '6601', '部门:D01,一部', 5, 0, '2025-01-05', '1', '甲厂'],
@@ -338,18 +340,22 @@ class 辅助分类转入与主辅助核查(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         for 页 in ('来源说明', '分类未传对象', '历史转入说明', '待核汇总', '覆盖变化', '主辅助异常'):
             self.assertIn(页, self.核对页名())
+        j_rows = {r[4]: r for r in f.结果('序时账', '序时账')[1:]}
+        # 销售费用仅有部门也直取部门，有部门的全零余额行不计入四项全零说明。
+        self.assertEqual(j_rows['6601'][8:10], ('D01', '一部'))
+        self.assertEqual(j_rows['6601'][6:8], (5, 0))
+        # 普通无原始辅助分录主辅助两列留空、金额不变，不进来源说明或待核。
+        self.assertEqual(j_rows['6602'][8:10], (None, None))
+        self.assertEqual(j_rows['6602'][6:8], (7, 0))
         source = self.核对页('来源说明')
-        self.assertTrue(any('四项全零' in str(r[0]) and r[3] == '6601' for r in source), source)
-        self.assertTrue(any(r[3] == '6602' and '原表未提供' in str(r) for r in source), source)
+        self.assertFalse(any('四项全零' in str(r[0]) or r[3] in ('6601', '6602') for r in source), source)
         self.assertTrue(self.核对页('待核汇总'))
         self.assertTrue(self.核对页('覆盖变化'))
         pending = self.核对页('待核记录')
-        # 同一行有部门但规则要项目的非零明细属真正局部缺项，留在待核；凭证不平警示不过滤。
-        self.assertTrue(any(r[2] == '6601' and ('项目' in str(r[3])) for r in pending), pending)
+        self.assertFalse(any(r[2] in ('6601', '6602') for r in pending), pending)
         self.assertTrue(any('凭证分组借贷发生额不同' in str(r[3]) for r in pending), pending)
-        self.assertFalse(any(r[2] == '6602' and '部门' in str(r[3]) for r in pending), pending)
 
-    def test_literal原对象未传含无警告序时账移入分类未传对象(self):
+    def test_印花税两表主辅助为印花税且分类未传为空(self):
         f = self.f
         f.原表('序时账', [
             ['税金及附加_印花税', '649901', '税种:印花税', 10, 0, '2025-01-03', '1', '甲厂'],
@@ -361,9 +367,11 @@ class 辅助分类转入与主辅助核查(unittest.TestCase):
         f.版式['余额表.xlsx']['会计期间'] = '2025-01~2025-01'
         p = f.执行('--序时期间', '2025-01~2025-01')
         self.assertEqual(p.returncode, 0, p.stderr)
-        moved = [r for r in self.核对页('分类未传对象') if r[3] == '649901']
-        kinds = {r[1] for r in moved}
-        self.assertEqual(kinds, {'序时账', '余额表'}, moved)
+        self.assertEqual(self.核对页('分类未传对象'), [])
+        j_rows = [r for r in f.结果('序时账', '序时账')[1:] if r[4] == '649901']
+        b_rows = [r for r in f.结果('科目余额表', '余额表')[1:] if r[0] == '649901' and r[10] is None]
+        self.assertEqual([r[8:10] for r in j_rows], [(None, '印花税')])
+        self.assertEqual([r[2:4] for r in b_rows], [(None, '印花税')])
         self.assertFalse([r for r in self.核对页('待核记录') if r[2] == '649901'])
 
     def test_历史转入充分证明才移出待核并保留凭证金额位置(self):

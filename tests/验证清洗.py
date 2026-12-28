@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 import csv
 import json
 import subprocess
@@ -50,8 +50,8 @@ class 清洗行为(unittest.TestCase):
         sheet.append((0,-10,'2025年01月02日','000002','001.0.0.1002010101.00005.0.0.001.B01.0',
                       '测试公司.缺省.-.银行存款-人民币.示例银行城东支行00001234.缺省.-.测试公司.示例银行.缺省',
                       '红字','银行存款-人民币',4,99))
-        sheet.append((-10,0,'2025.01.02','000002','001.0.0.2203010101.0.001.009.0.0.0',
-                      '测试公司.缺省.-.预收账款-经营性-房产预收款-预收房款.-.销售-住宅.示例项目.缺省.缺省.缺省',
+        sheet.append((-10,0,'2025.01.02','000002','001.0.0.2203010101.0.0.009.0.0.0',
+                      '测试公司.缺省.-.预收账款-经营性-房产预收款-预收房款.-.缺省.示例项目.缺省.缺省.缺省',
                       '客户缺失','预收账款-经营性-房产预收款-预收房款',5,99))
         book.save(self.journal)
 
@@ -114,7 +114,7 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual([r[8:10] for r in journal[1:3]], [('S03','示例银行城东支行')]*2)
         self.assertEqual(journal[1][2], '000001')
         self.assertEqual(journal[3][6:10], (-10,0,'00005','示例银行城东支行00001234'))
-        self.assertEqual(journal[4][9], '往来未记录')
+        self.assertEqual(journal[4][8:10], ('009', '示例项目'))
         self.assertEqual(len(balance), 4)
         self.assertEqual(balance[1][2:4], ('00005','示例银行城东支行00001234'))
         self.assertEqual(balance[0], ('科目编码','科目名称','辅助核算编码','辅助核算名称','期初余额(借方)','期初余额(贷方)',
@@ -122,6 +122,43 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual(balance[1][4:], (60,None,-10,0,50,None,None))
         self.assertEqual(balance[2][2:4], ('S03','示例银行城东支行'))
         self.assertTrue(list(result.glob('*_清洗核对.xlsx')))
+
+    def test_十段预收产品加项目多组可选交Agent(self):
+        from time import monotonic, sleep
+        book = load_workbook(self.journal)
+        sheet = book['任意凭证页']
+        for row in range(8, sheet.max_row + 1):
+            if str(sheet.cell(row, 8).value).startswith('预收账款'):
+                sheet.cell(row, 5).value = '001.0.0.2203010101.0.001.009.0.0.0'
+                sheet.cell(row, 6).value = '测试公司.缺省.-.预收账款-经营性-房产预收款-预收房款.-.销售-住宅.示例项目.缺省.缺省.缺省'
+        book.save(self.journal)
+        sys.path.insert(0, str(ROOT / 'tests'))
+        from 模拟模型确认 import 追加方案
+        exchange = self.work / '判断'
+        cmd = [sys.executable, str(SCRIPT), '--输入', str(self.journal),
+               '--输出目录', str(self.output), '--判断目录', str(exchange), '--等待秒数', '8']
+        proc = subprocess.Popen(追加方案([self.journal], cmd),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8')
+        path = exchange / '待判断.json'
+        end = monotonic() + 15
+        while not path.exists() and proc.poll() is None and monotonic() < end:
+            sleep(.05)
+        if not path.exists():
+            self.fail(f'应生成待判断清单：{proc.communicate(timeout=5)}')
+        清单 = json.loads(path.read_text(encoding='utf-8-sig'))
+        items = 清单['事项']
+        target = [it for it in items if it['科目编码'] == '2203010101']
+        self.assertTrue(target, f'预收产品加项目应交Agent：{items}')
+        self.assertEqual(set(target[0]['可选']), {'产品', '项目'})
+        答复 = {str(it['编号']): {'维度': '项目' if it['科目编码'] == '2203010101' else it['可选'][0],
+                                  '依据': '测试指定项目'} for it in items}
+        (exchange / '判断.json').write_text(
+            json.dumps({'批次': 清单['批次'], '选择': 答复}, ensure_ascii=False), encoding='utf-8')
+        out, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 0, err + out)
+        result = Path(out.split('成果目录：')[-1].strip())
+        预收 = [r for r in self.load_rows(result, '序时账')[1:] if str(r[4]) == '2203010101']
+        self.assertEqual(预收[0][8:10], ('009', '示例项目'))
 
     def test_期间列写出(self):
         result = self.run_skill()
@@ -162,7 +199,9 @@ class 清洗行为(unittest.TestCase):
         self.make_journal(loan_conflict=True)
         result = self.run_skill()
         journal = self.load_rows(result, '序时账')
-        self.assertEqual(journal[2][9], '贷款银行待核')
+        self.assertEqual(journal[2][8:10], (None, None))
+        pending = self.load_rows(result, '待核记录')
+        self.assertTrue(any('同公司同合同未唯一匹配贷款银行' in str(r[3]) for r in pending[1:]))
 
     def test_单表自动判断和未知金额单位保护(self):
         result = self.run_skill(files=[self.balance])
@@ -181,7 +220,7 @@ class 清洗行为(unittest.TestCase):
                       '开户行','银行账号','客户名称','客户编码','供应商名称','供应商编码','账套编码',
                       '合同编号','贷款银行','贷款银行编码'))
         sheet.append(('2025/01/02','000017','1002010101','银行存款-人民币',100,0,
-                      '示例银行城东支行',1234,'某客户','K01','某供应商','S01','001'))
+                      '示例银行城东支行',1234,None,None,None,None,'001'))
         sheet['H2'].number_format = '00000000'
         sheet.append(('2025/01/02','000017','2202010301','应付账款-经营性-应付工程款-开票款',0,100,
                       None,None,'某客户','K01','某供应商','S01','001'))
@@ -270,7 +309,7 @@ class 清洗行为(unittest.TestCase):
         result = self.run_skill(files=[self.journal])
         rows = self.load_rows(result,'序时账')
         self.assertEqual(rows[1][8:10],('B01','示例银行城东支行'))
-        self.assertEqual(rows[2][8:10],(None,'贷款银行待核'))
+        self.assertEqual(rows[2][8] or rows[2][9], '开发01')
         book = load_workbook(next(result.glob('*_序时账.xlsx')),read_only=True,data_only=True)
         try:
             self.assertIn('开发01',list(book['序时账'].values)[2][13:])
@@ -455,13 +494,17 @@ class 清洗行为(unittest.TestCase):
         logs = self.load_rows(result,'辅助匹配')
         self.assertTrue(any(row[0] == '仅分配序时账已知发生额，期初未分配' for row in logs))
 
-    def test_专用格式逐科目补入缺失辅助而保留其他科目的原余额(self):
+    def test_专用格式余额保留唯一部门而不从分录补造供应商(self):
         result = self.run_skill(files=self.make_special(partial_balance=True,dated=True),optional=('--公司标识','模拟公司'))
         rows = self.load_rows(result,'余额表')
         self.assertIn(('1002','银行存款','0008','示例银行00008888',5,None,100,0,105,None,None),rows)
-        self.assertIn(('220201','应付账款-货款','0001','甲供应商',0,None,0,60,-60,None,None),rows)
-        self.assertIn(('220201','应付账款-货款',None,'未列明辅助项目',-25,None,0,40,-65,None,None),rows)
-        self.assertFalse(any(row[3] in ('采购部','乙供应商') for row in rows[1:]))
+        self.assertEqual([row for row in rows[1:] if row[0] == '220201' and row[10] is None],
+                         [('220201','应付账款-货款','001','采购部',-25,None,0,100,-125,None,None)])
+        self.assertEqual([row[7] for row in rows[1:] if row[0] == '220201' and row[10] == 2], [100])
+        journal = self.load_rows(result,'序时账')
+        self.assertEqual([r[8:10] for r in journal[1:] if r[4] == '220201' and r[7] == 100], [('0001','甲供应商')])
+        pending = self.load_rows(result,'待核记录')
+        self.assertTrue(any('部分分录金额' in str(r[3]) for r in pending[1:]))
 
     def test_专用格式缺辅助余额文件可用确认期间补入辅助(self):
         paths = self.make_special()

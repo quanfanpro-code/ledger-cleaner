@@ -70,7 +70,7 @@ class 批量判断(unittest.TestCase):
         self.assertEqual([r for r in rows if not any(r[2:4])],[r for r in rows if r[10] is not None])
         self.assertEqual(rows[0][6:9],(8,8,0))
         self.assertEqual(rows[1][11:13],('TS','应税对象'))
-        self.assertIsNone(rows[1][2])
+        self.assertEqual(rows[1][2:4],('TS','应税对象'))
         self.assertIn('回读',p.stdout)
 
     def test_可复核版禁作定稿(self):
@@ -243,7 +243,7 @@ class 批量判断(unittest.TestCase):
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertEqual(self.结果('科目余额表','余额表')[1][4:9],(5,None,25,16,14))
 
-    def test_分列项目缺失不以客户代替(self):
+    def test_分列项目缺失仅有客户时直取客户(self):
         self.原表('序时账',[
             ['主营业务收入_展览','6611','某客户',0,20,'2024-03-03','9','甲厂'],
             ['展台支出','6644','另一客户',20,0,'2024-03-03','9','甲厂']])
@@ -253,10 +253,12 @@ class 批量判断(unittest.TestCase):
         p=self.执行('--判断目录',self.交换)
         self.assertEqual(p.returncode,0,p.stderr)
         rows=self.结果('序时账','序时账')
-        self.assertIsNone(rows[1][9])
+        self.assertEqual(rows[1][8:10],(None,'某客户'))
+        self.assertEqual(rows[1][6:8],(0,20))
         self.assertIn('某客户',rows[1][13:])
         self.assertEqual(rows[2][9],'另一客户')
-        self.assertIn('归属项目',str(self.结果('清洗核对','待核记录')))
+        self.assertEqual(rows[2][6:8],(20,0))
+        self.assertFalse([r for r in self.结果('清洗核对','待核记录')[1:] if r[2] in ('6611','6644')])
 
     def test_复用资料不全应说明原因(self):
         sys.path.insert(0,str(入口.parent))
@@ -281,7 +283,7 @@ class 批量判断(unittest.TestCase):
 
     def 疑点样本(self):
         self.原表('序时账',[
-            ['主营业务成本_展览','6110','展览项目:P1,服饰;预算项目:B1,春季;客户:C1,东厂',10,0,'2025-02-01','10','甲厂'],
+            ['主营业务成本_展览','6110','展览项目:P1,服饰;预算项目:B1,春季;部门:D2,运营部',10,0,'2025-02-01','10','甲厂'],
             ['主营业务成本_展览','6110','预算项目:B2,秋季',15,0,'2025-02-02','11','甲厂'],
             ['策展支出','6888','场馆:H1,展馆;部门:D2,运营部',0,25,'2025-02-01','12','甲厂']])
 
@@ -313,16 +315,17 @@ class 批量判断(unittest.TestCase):
         entries = {x['科目编码']:x for x in self.清单['事项']}
         self.assertEqual(set(entries),{'6110','6888'})
         self.assertEqual(set(entries['6110']['可选']),{'展览项目','预算项目'})
+        # 证据只汇总与候选组合并列的行；第二条仅预算项目的分录直接取，不进本组合。
         ev = entries['6110']['证据'][0]
-        self.assertEqual(ev['总行数'],2)
+        self.assertEqual(ev['总行数'],1)
         self.assertEqual(ev['维度']['展览项目']['行数'],1)
-        self.assertEqual(ev['维度']['预算项目']['借方'],'25.00')
+        self.assertEqual(ev['维度']['预算项目']['借方'],'10.00')
         self.assertEqual(ev['多候选行数'],1)
         rows = self.结果('序时账','序时账')
         self.assertEqual(rows[1][8:10],('P1','服饰'))
-        self.assertNotEqual(rows[2][8],'B2')
+        self.assertEqual(rows[2][8:10],('B2','秋季'))
+        self.assertEqual(rows[2][6:8],(15,0))
         self.assertEqual(rows[3][8:10],('D2','运营部'))
-        self.assertIn('秋季',rows[2][13:])
         self.assertIn('Agent',str(self.结果('清洗核对','科目规则')))
         self.assertIn('等待',p.stdout)
 

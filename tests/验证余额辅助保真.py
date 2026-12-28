@@ -183,7 +183,7 @@ class 余额辅助保真(unittest.TestCase):
         self.assertEqual({(r[2],r[3],r[6]) for r in 下级},
                          {('C01','甲材料',40),('C02','乙材料',60)})
 
-    def test_不明类型明细只留来源待核(self):
+    def test_专用余额保留明确的自定义维度及来源(self):
         凭 = self.写('凭', [
             self.凭证明细(),
             ['2025-1-5','01','记','1','入库','1405','库存商品',40,0,'C01','A材料'],
@@ -201,8 +201,11 @@ class 余额辅助保真(unittest.TestCase):
         行 = self.读(out,'余额表')
         汇总 = [r for r in 行 if r[0]=='1405' and not any(r[2:4])]
         self.assertEqual([r[6] for r in 汇总], [100])
-        self.assertFalse([r for r in 行 if r[0]=='1405' and any(r[2:4])])
-        self.assertTrue([r for r in self.读(out,'待核记录') if r[2]=='1405'])
+        明细 = [r for r in 行 if r[0]=='1405' and any(r[2:4])]
+        self.assertEqual(sorted((r[2],r[3],r[6]) for r in 明细),
+                         [('Z01','未分类甲',40),('Z02','未分类乙',60)])
+        self.assertTrue(all(r[10] is None for r in 明细))
+        self.assertEqual(sum(r[6] for r in 明细), 100)
         来源 = ' '.join(str(c) for r in self.读(out,'余额表来源') if r[5]=='1405' for c in r)
         self.assertIn('Z01', 来源)
         self.assertIn('未分类甲', 来源)
