@@ -139,20 +139,20 @@ class 科目级次(unittest.TestCase):
         out = self.跑通([path])
         levels = {r[0]:r[10] for r in self.读(out,'余额表')}
         self.assertEqual((levels['1002.01'],levels['2202.01']),(3,2))
-        self.assertFalse(any('级次' in str(r) for r in self.读(out,'待核记录')))
+        self.assertFalse(any('级次' in str(r) for r in self.读(out,'转换差异')))
 
-    def test_纯数字前缀证据不足留待核并放行(self):
+    def test_纯数字前缀维持原级次(self):
         path = self.写(弱证据行())
         out = self.跑通([path])
         self.assertEqual({r[0]:r[10] for r in self.读(out,'余额表')}['100201'],1)
-        self.assertTrue(any('100201' in str(r) and '1002' in str(r) and '级次' in str(r) for r in self.读(out,'待核记录')))
+        self.assertFalse(self.读(out,'转换差异'))
         self.跑通([path],'--预检')
 
-    def test_短纯数字前缀证据不足同样留待核(self):
+    def test_短纯数字前缀不改级次(self):
         path = self.写(短前缀弱证据行())
         out = self.跑通([path])
         self.assertEqual({r[0]:r[10] for r in self.读(out,'余额表')}['1201'],1)
-        self.assertTrue(any('1201' in str(r) and '前缀' in str(r) and '级次' in str(r) for r in self.读(out,'待核记录')))
+        self.assertFalse(self.读(out,'转换差异'))
         self.跑通([path],'--预检')
 
     def test_分段上级只在同公司内定位(self):

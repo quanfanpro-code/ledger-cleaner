@@ -67,7 +67,7 @@ class 余额取数(unittest.TestCase):
         rows = self.读(next(result.glob('*_科目余额表.xlsx')))
         self.assertEqual(rows[0][6:8], (30, 5))
         fields = {row[3]: row[4] for row in self.读(
-            next(result.glob('*_清洗核对.xlsx')), '字段定位')}
+            next(result.glob('*_清洗核对.xlsx')), '读取与取数说明')}
         self.assertEqual((fields['借方'], fields['贷方']), ('E', 'F'))
 
     def test_同净额不同总额两套方案都按所写列读取(self):
@@ -139,7 +139,7 @@ class 余额取数(unittest.TestCase):
         rows = self.读(next(result.glob('*_科目余额表.xlsx')))
         self.assertEqual(rows[0][6:8], (30, 5))
         fields = {row[3]: row[4] for row in self.读(
-            next(result.glob('*_清洗核对.xlsx')), '字段定位')}
+            next(result.glob('*_清洗核对.xlsx')), '读取与取数说明')}
         self.assertEqual((fields['借方'], fields['贷方']), ('R', 'S'))
 
     def test_两组发生额分别按方案读取(self):

@@ -73,13 +73,20 @@ class 批量判断(unittest.TestCase):
         self.assertEqual(rows[1][2:4],('TS','应税对象'))
         self.assertIn('回读',p.stdout)
 
+    def test_非批量预检遇到选择给出内置办理方法(self):
+        self.疑点样本()
+        r = self.执行('--预检')
+        self.assertIn('--判断目录',r.stderr)
+        self.assertIn('--查看判断',r.stderr)
+        self.assertNotIn('写入科目规则',r.stderr)
+
     def test_可复核版禁作定稿(self):
         self.疑点样本()
         p = self.交接运行({'6110':'展览项目'},'--可复核版')
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertIn('可复核版',next(self.输出.iterdir()).name)
         self.assertIn('可复核版',next(self.输出.rglob('*序时账.xlsx')).name)
-        self.assertIn('主辅助待判断',str(self.结果('清洗核对','待核记录')))
+        self.assertIn('主辅助待判断',str(self.结果('清洗核对','转换差异')))
         self.assertIn('展馆',self.结果('序时账','序时账')[3][13:])
 
     def test_定稿不能留空选择(self):
@@ -242,7 +249,7 @@ class 批量判断(unittest.TestCase):
         self.版式['余额.xlsx']['列'].update({'期初':'H','借方':'I','贷方':'G'})
         p=self.执行()
         self.assertEqual(p.returncode,0,p.stderr)
-        evidence=str(self.结果('清洗核对','读表结果')[-1])
+        evidence=str(self.结果('清洗核对','读取与取数说明')[-1])
         self.assertIn('累计式1/1',evidence)
         self.assertNotIn('本期式',evidence)
         self.assertNotIn('证据不足',evidence)
@@ -268,7 +275,7 @@ class 批量判断(unittest.TestCase):
         self.assertIn('某客户',rows[1][13:])
         self.assertEqual(rows[2][9],'另一客户')
         self.assertEqual(rows[2][6:8],(20,0))
-        self.assertFalse([r for r in self.结果('清洗核对','待核记录')[1:] if r[2] in ('6611','6644')])
+        self.assertFalse([r for r in self.结果('清洗核对','转换差异')[1:] if r[2] in ('6611','6644')])
 
     def test_复用资料不全应说明原因(self):
         sys.path.insert(0,str(入口.parent))
@@ -336,7 +343,7 @@ class 批量判断(unittest.TestCase):
         self.assertEqual(rows[2][8:10],('B2','秋季'))
         self.assertEqual(rows[2][6:8],(15,0))
         self.assertEqual(rows[3][8:10],('D2','运营部'))
-        self.assertIn('Agent',str(self.结果('清洗核对','科目规则')))
+        self.assertIn('Agent',str(self.结果('清洗核对','转换规则')))
         self.assertIn('等待',p.stdout)
 
     def test_跨类别拒绝(self):

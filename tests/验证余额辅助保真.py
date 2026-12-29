@@ -75,7 +75,7 @@ class 余额辅助保真(unittest.TestCase):
         self.assertEqual({(r[2],r[3],r[6]) for r in 明细 if any(r[2:4])},
                          {('C01','A材料',40),('C02','B材料',60)})
         self.assertTrue(any(r[5]=='1405' for r in self.读(out,'余额表来源')))
-        self.assertFalse([r for r in self.读(out,'待核记录') if r[2]=='1405'])
+        self.assertFalse([r for r in self.读(out,'转换差异') if r[2]=='1405'])
 
     def test_普通分列保留汇总和多种辅助类型(self):
         余 = self.写('余', [
@@ -98,7 +98,7 @@ class 余额辅助保真(unittest.TestCase):
         self.assertEqual(客户, {('U-5','丙公司',50)})
         self.assertFalse([r for r in 行 if r[2]=='R-7' and r[0]!='1406.01'])
         self.assertFalse([r for r in 行 if r[2]=='U-5' and r[0]!='1221.03'])
-        self.assertFalse([r for r in self.读(out,'待核记录') if r[2] in ('1406.01','1221.03')])
+        self.assertFalse([r for r in self.读(out,'转换差异') if r[2] in ('1406.01','1221.03')])
 
     def test_普通分列序时账保留产品对象并与余额对平(self):
         凭 = self.写('凭', [
@@ -122,7 +122,7 @@ class 余额辅助保真(unittest.TestCase):
         余行 = [r for r in self.读(out,'余额表') if r[0]=='1405' and r[2]]
         self.assertEqual({(r[2],r[3],r[6]) for r in 余行},
                          {('R-7','甲材料',40),('R-9','乙材料',60)})
-        self.assertFalse([r for r in self.读(out,'待核记录') if r[2]=='1405'])
+        self.assertFalse([r for r in self.读(out,'转换差异') if r[2]=='1405'])
         self.assertTrue(any(r[5]=='1405' for r in self.读(out,'序时账来源')))
         self.assertTrue(any(r[5]=='1405' for r in self.读(out,'余额表来源')))
 
@@ -151,7 +151,7 @@ class 余额辅助保真(unittest.TestCase):
         self.assertEqual(存货, {('R-7','甲材料',40),('R-9','乙材料',60),('X-1','未知材料',20)})
         客户 = {r[2:4]+(r[6],) for r in 行 if r[0]=='1221.03' and r[2]}
         self.assertEqual(客户, {('U-5','丙公司',50)})
-        待核 = ' '.join(str(c) for r in self.读(out,'待核记录') if r[2]=='1406.01' for c in r)
+        待核 = ' '.join(str(c) for r in self.读(out,'转换差异') if r[2]=='1406.01' for c in r)
         self.assertIn('X-1', 待核)
         self.assertIn('未知材料', 待核)
         来源 = ' '.join(str(c) for r in self.读(out,'余额表来源') if r[5]=='1406.01' for c in r)
@@ -233,7 +233,7 @@ class 余额辅助保真(unittest.TestCase):
         self.assertEqual(汇总[0][6], 100)
         明细 = {(r[2],r[3],r[6]) for r in 行 if r[0]=='1405' and r[2]}
         self.assertEqual(明细, {('Z01','未分类甲',40),('Z02','未分类乙',60)})
-        待核 = ' '.join(str(c) for r in self.读(out,'待核记录') if r[2]=='1405' for c in r)
+        待核 = ' '.join(str(c) for r in self.读(out,'转换差异') if r[2]=='1405' for c in r)
         for token in ('Z01','Z02','未分类甲','未分类乙'):
             self.assertIn(token, 待核)
         self.assertIn('40.00', 待核)
@@ -271,7 +271,7 @@ class 余额辅助保真(unittest.TestCase):
         余行 = [r for r in self.读(out,'余额表') if r[0]=='1405' and r[2]]
         self.assertEqual({(r[2],r[3],r[6]) for r in 余行},
                          {('R-7','甲材料',40),('R-9','乙材料',60)})
-        self.assertFalse([r for r in self.读(out,'待核记录') if r[2]=='1405'])
+        self.assertFalse([r for r in self.读(out,'转换差异') if r[2]=='1405'])
         self.assertTrue(any(r[5]=='1405' for r in self.读(out,'序时账来源')))
         self.assertTrue(any(r[5]=='1405' for r in self.读(out,'余额表来源')))
 

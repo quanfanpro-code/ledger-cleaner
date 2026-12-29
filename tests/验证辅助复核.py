@@ -26,7 +26,7 @@ class 辅助复核(unittest.TestCase):
         self.assertIsNone(expense[8])
         self.assertEqual(expense[9],'海风农村信用社')
         self.assertEqual(expense[6:8],(5,0))
-        pending = [r for r in f.结果('清洗核对','待核记录')[1:] if r[2] in ('2001','6601')]
+        pending = [r for r in f.结果('清洗核对','转换差异')[1:] if r[2] in ('2001','6601')]
         self.assertEqual(pending,[])
 
     def test_借款已有明确贷款行优先于金融机构(self):
@@ -37,7 +37,7 @@ class 辅助复核(unittest.TestCase):
         self.assertEqual(p.returncode,0,p.stderr)
         rows = f.结果('序时账','序时账')[1:]
         self.assertEqual(rows[0][9],'北城银行')
-        pending = [r for r in f.结果('清洗核对','待核记录')[1:] if r[2]=='2001']
+        pending = [r for r in f.结果('清洗核对','转换差异')[1:] if r[2]=='2001']
         self.assertEqual(pending,[])
 
     def test_借款多同类候选限制可选并列入批量判断(self):
@@ -85,7 +85,7 @@ class 主辅助核查(unittest.TestCase):
         b_rows = [r for r in f.结果('科目余额表', '余额表')[1:] if r[0] == '649901' and r[10] is None]
         self.assertEqual([r[8:10] for r in j_rows], [(None, '印花税')])
         self.assertEqual([r[2:4] for r in b_rows], [(None, '印花税')])
-        self.assertFalse([r for r in self.核对页('待核记录') if r[2] == '649901'])
+        self.assertFalse([r for r in self.核对页('转换差异') if r[2] == '649901'])
 
     @staticmethod
     def 合成行(公司, 科目, dims, 实取, rule, 类别='序时账', 行类型=None, 位置序号=2):
@@ -290,10 +290,11 @@ class 清洗边界(unittest.TestCase):
 
         wb = fixtures.load_workbook(next(f.输出.rglob('*_清洗核对.xlsx')), read_only=True)
         try:
-            self.assertEqual(len(wb.sheetnames),7)
-            self.assertEqual(set(wb.sheetnames),{'读表结果','字段定位','金额核对','待核记录',
-                                               '科目规则','序时账来源','余额表来源'})
-            self.assertEqual(list(wb['待核记录'].values)[1:],[])
+            self.assertEqual(wb.sheetnames,['读取与取数说明','转换规则','清洗结果核对','转换差异',
+                                            '序时账来源','余额表来源'])
+            self.assertTrue(any(r[1]=='来源行数' and r[2:5]==(5,5,0)
+                                for r in wb['清洗结果核对'].values))
+            self.assertEqual(list(wb['转换差异'].values)[1:],[])
         finally:
             wb.close()
 

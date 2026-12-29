@@ -99,19 +99,28 @@ class 复核(unittest.TestCase):
         over = self.写('丙',[[*余额,*辅助],[*line[:7],100,100,'贷款银行','B','甲银行']])
         self.跑([b,over],fails='超过')
 
+    def test_配套余额按原对象分别保留(self):
+        base = ['2202','应付账款','贷','是',1,0,0,20,20]
+        b = self.写('甲',[余额,base])
+        a = self.写('乙',[[*余额,*辅助],[*base[:7],8,8,'供应商','A','甲商'],[*base[:7],12,12,'供应商','A','乙商']])
+        out = self.跑([b,a])
+        self.assertEqual([(r[2],r[3],r[7]) for r in self.读(out,'余额表')[1:]],
+                         [('A','甲商',8),('A','乙商',12)])
+        self.assertFalse(self.读(out,'转换差异'))
+
     def test_分列方向层级总计和来源(self):
         b = self.写('甲',[['科目编号','科目名称','余额方向','期初','借方','贷方','期末','科目级次'],
                         ['2202','应付账款','贷',80,0,2,82,1],['220201','应付账款-货款','贷',80,0,2,82,2]])
         out = self.跑([b])
         self.assertEqual([r[4] for r in self.读(out,'余额表')],[-80,-80])
-        self.assertIn(('余额表','贷方发生额',2,2,0),[r[:5] for r in self.读(out,'金额核对')])
+        self.assertIn(('余额表','贷方发生额',2,2,0),[r[:5] for r in self.读(out,'清洗结果核对')])
         line = ['2202','应付账款','贷','是',1,0,0,20,20]
         b = self.写('乙',[余额,line,['合计',None,'贷',None,None,0,0,30,30]])
         a = self.写('丙',[[*余额,*辅助],[*line[:7],8,8,'供应商','A','甲商'],[*line[:7],12,12,'供应商','A','甲商']])
         out = self.跑([b,a])
-        self.assertFalse(any('合计' in str(r) for r in self.读(out,'待核记录')))
+        self.assertFalse(any('合计' in str(r) for r in self.读(out,'转换差异')))
         self.assertEqual([(r[7],r[10]) for r in self.读(out,'余额表')],[(20,1),(20,None)])
-        self.assertIn(('余额表','贷方发生额',20,20,0),[r[:5] for r in self.读(out,'金额核对')])
+        self.assertIn(('余额表','贷方发生额',20,20,0),[r[:5] for r in self.读(out,'清洗结果核对')])
         self.assertEqual([r[-1] for r in self.读(out,'余额表来源') if r[0]==a.name],[3,3])
 
     def test_外币单位和指定列(self):
@@ -150,7 +159,7 @@ class 复核(unittest.TestCase):
             out = self.跑([f,a])
             self.assertEqual(self.读(out,'序时账')[0][7:10],(100,'P01','甲单位'))
             if amount<100:
-                self.assertTrue(any('部分' in str(r) for r in self.读(out,'待核记录')))
+                self.assertFalse(self.读(out,'转换差异'))
                 self.assertTrue(any('已包含' in str(r[0]) for r in self.读(out,'辅助匹配')))
                 self.assertTrue(any('未在辅助序时账另列' in r[0] and r[10]==40 for r in self.读(out,'辅助匹配')))
 
@@ -163,7 +172,7 @@ class 复核(unittest.TestCase):
                           ['2202','应付账款',None,'甲',0,0,25,-25],['2202','应付账款',None,'乙',0,0,75,-75]])
         out = self.跑([b])
         self.assertEqual([r[7] for r in self.读(out,'余额表')],[100,25,75])
-        self.assertIn(('余额表','贷方发生额',100,100,0),[r[:5] for r in self.读(out,'金额核对')])
+        self.assertIn(('余额表','贷方发生额',100,100,0),[r[:5] for r in self.读(out,'清洗结果核对')])
 
     def test_普通序时账使用单独的辅助序时账(self):
         f = self.写('甲',[['日期','凭证号','凭证字','分录行号','摘要','科目编号','科目名称','借方','贷方'],

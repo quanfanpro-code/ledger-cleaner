@@ -1,5 +1,7 @@
 """同一次清洗中交接候选证据和判断。只交换本批数据，不保存解析后的账套。"""
-from collections import defaultdict
+from collections import Counter, defaultdict
+from decimal import Decimal
+import re
 import hashlib
 import json
 from time import monotonic, sleep
@@ -34,13 +36,18 @@ def 自带候选(row):
             if 有值(pair[0]) or 有值(pair[1]):
                 result[label] = pair
         return result
+    if not getattr(row,'原列',None) and not getattr(row,'辅助记录',None):
+        return dict(getattr(row,'维度项',{}))
     result = {k:v for k,v in (getattr(row,'原列',None) or {}).items()
               if k not in ('合同编码','辅助记录')}
     if '合同编码' in getattr(row,'原列',{}) and (getattr(row,'判断科目','') or row.名称.get(4,'')).startswith(
             ('租赁负债','使用权资产','长期应收','长期应付','合同资产','合同负债')):
         result['合同'] = row.原列['合同编码']
     def 合并(label,pair):
-        before = result.get(label,('',''))
+        if label not in result:
+            result[label] = pair
+            return
+        before = result[label]
         if any(_有效对(x) and _有效对(y) and 规范(x)!=规范(y) for x,y in zip(before,pair)):
             raise 输入错误(f'{row.位置} 同一维度「{label}」的编码或名称冲突。')
         result[label] = tuple(x if _有效对(x) else y for x,y in zip(before,pair))
@@ -252,6 +259,118 @@ def 汇集疑点(books, rules, names, precision):
     return items
 
 
+def 判断摘要(item):
+    rows = item.get('分录',[])
+    summary = {k:item[k] for k in ('编号','公司','科目编码','科目名称','可选','已有规则','角色') if k in item}
+    summary['分录数'] = len(rows)
+    summary['摘要样例'] = list(dict.fromkeys(r['摘要'] for r in rows))[:3]
+    distribution = {}
+    for label in item['可选']:
+        counter = Counter(tuple(r['候选'][label]) for r in rows if label in r['候选'])
+        stats = {'分录对象数':len(counter),'常见值':counter.most_common(3)}
+        for e in item['证据']:
+            v = e['维度'].get(label)
+            if not v:
+                continue
+            part = stats.setdefault(e['表种'],{'覆盖行数':0,'总行数':0,'样例':v.get('示例',[])[:2]})
+            part['覆盖行数'] += v['行数']
+            part['总行数'] += e['总行数']
+            for key in ('借方','贷方','未覆盖借方','未覆盖贷方'):
+                if key in v:
+                    part[key] = str(Decimal(part.get(key,'0'))+Decimal(v[key]))
+        distribution[label] = stats
+    summary['分布'] = distribution
+    return summary
+
+
+def 解析编号(ids,items):
+    for group in ids.split(','):
+        match = re.fullmatch(r'([1-9]\d{0,8})(?:-([1-9]\d{0,8})|\.([1-9]\d{0,8}))?',group)
+        if not match:
+            raise 输入错误(f'编号格式错误：{group}')
+        first,last,index = match.groups()
+        span = range(int(first),int(last or first)+1)
+        if not span or len(span)>len(items):
+            raise 输入错误(f'编号范围错误：{group}')
+        for n in span:
+            key = str(n)
+            if key not in items:
+                raise 输入错误(f'本批无编号 {n}。')
+            yield group,key,index
+
+
+def 展示事项(item,ticket,number,start,count,compact):
+    rows = item.get('分录',[])
+    if compact:
+        print('批次',ticket,'编号',number,item.get('公司',''),item.get('科目编码',''),item.get('科目名称',''))
+        print('可选',*item['可选'],'分录数',len(rows),'已有规则',item.get('已有规则') or '无')
+        print('全部原始维度',*item.get('全部原始维度',item['可选']))
+        print('推荐依据',item.get('推荐依据',''))
+        for e in item['证据']:
+            print(e['表种'],e.get('期间',''),'总行数',e['总行数'],'多候选行数',e.get('多候选行数',''))
+            for label,detail in e['维度'].items():
+                print(' ',label,*[f'{k} {v}' for k,v in detail.items() if k not in ('样例','示例')])
+                print('  示例',*detail.get('示例',[]))
+        for row in rows[start-1:start-1+count]:
+            print('分录',row['序号'],*[f'{k}={v}' for k,v in row.items() if k!='序号'])
+        return
+    print(json.dumps({**item,'批次':ticket,'分录数':len(rows),
+                      '分录':rows[start-1:start-1+count]},ensure_ascii=False))
+
+
+def 办理判断(directory, submit, number, start, count, compact=False):
+    if not directory or start<1 or not 1<=count<=200:
+        raise 输入错误('请指定判断目录，起始从1开始，条数为1至200。')
+    payload = json.loads((directory/'待判断.json').read_text(encoding='utf-8-sig'))
+    ticket = payload['批次']
+    items = {str(i['编号']):i for i in payload['事项']}
+    if not submit:
+        if number is None:
+            print('批次',ticket,'事项数',len(items))
+            for item in list(items.values())[start-1:start-1+count]:
+                summary = 判断摘要(item)
+                if compact:
+                    labels = {}
+                    for label,stats in summary['分布'].items():
+                        examples = [p for p,_ in stats['常见值']] or stats.get('余额表',{}).get('样例',[])
+                        labels[label] = [p[1] or p[0] for p in examples[:2]]
+                    summary = [summary.get(k) for k in ('编号','公司','科目编码','科目名称','分录数')]+[labels,summary['摘要样例'][:1]]
+                print(json.dumps(summary,ensure_ascii=False))
+        else:
+            numbers = {}
+            for group,key,index in 解析编号(str(number),items):
+                if index or key in numbers:
+                    raise 输入错误(f'请按事项编号查证，不可重复或指定分录：{group}')
+                numbers[key] = items[key]
+            for number,item in numbers.items():
+                展示事项(item,ticket,number,start,count,compact)
+        return
+    if submit[0]!=ticket:
+        raise 输入错误('答复批次不符，请查看当前批次。')
+    answers = {}
+    for token in submit[1:]:
+        ids,_,value = token.partition('=')
+        label,_,reason = value.partition(':')
+        for group,key,index in 解析编号(ids,items):
+            answer = answers.setdefault(key,{})
+            if index:
+                answer = answer.setdefault('逐笔',{}).setdefault(index,{})
+            if '维度' in answer:
+                raise 输入错误(f'编号 {group} 重复答复。')
+            answer.update(维度=label,依据=reason,来源='Agent')
+    for key,item in items.items():
+        if key not in answers or '维度' not in answers[key]:
+            raise 输入错误(f'缺少第 {key} 项默认答复。')
+        解析答复(item,answers[key],payload.get('可复核版',False))
+    target = directory/'判断.json'
+    if target.exists():
+        raise 输入错误('已有答复，不能覆盖。')
+    temp = uuid4().hex+'.tmp'
+    写资料(directory,temp,{'批次':ticket,'选择':answers})
+    (directory/temp).rename(target)
+    print(f'已校验并提交 {len(answers)} 项。')
+
+
 def 交接(directory, seconds, items, rules, paths, fingerprint, review):
     if not items:
         return 0
@@ -261,13 +380,14 @@ def 交接(directory, seconds, items, rules, paths, fingerprint, review):
     if reply.exists() or request.exists():
         raise 输入错误('判断目录已有交接文件，请为本次运行使用新目录。')
     directory.mkdir(parents=True,exist_ok=True)
-    payload = {'批次':ticket,'输入指纹':fingerprint,'事项':items}
+    payload = {'批次':ticket,'输入指纹':fingerprint,'事项':items,'可复核版':review}
     # 先写临时文件再改名交接，避免读取方读到写了一半的清单
     staging = directory/(ticket+'.tmp')
     with staging.open('x',encoding='utf-8-sig') as f:
         json.dump(payload,f,ensure_ascii=False)
     staging.rename(request)
-    print(f'待判断 {len(items)} 项，清单在 {request}，请在 {seconds} 秒内写入 {reply}',flush=True)
+    print(f'待判断 {len(items)} 项，清单在 {request}，请在 {seconds} 秒内用以下命令办理，程序自动保存答复。'
+          f'用 --判断目录 "{directory}" --查看判断 --简表 查证，再用 --提交判断 {ticket} 提交。',flush=True)
     start = monotonic()
     while True:
         if reply.is_file():
@@ -328,6 +448,8 @@ def 规则明细(rules,names):
         if key in chosen or (company is None and code in decided_codes):
             continue
         r = rules[key]
+        if r[1]=='无辅助':
+            continue
         yield code,names[key],r[0],r[-1],company
     for key in sorted(decisions):
         company,code = key[:2]

@@ -32,14 +32,14 @@ def 规则(books,overrides=None):
 
 def 实取(rows,extra=(),answers=None,kind='序时账'):
     books=[表(rows,kind=kind),*extra]
-    rules,names,cat=规则(books)
+    rules,names=规则(books)
     for item in B.汇集疑点(books,rules,names,2):
         if answers and item['科目编码'] in answers:
             label=answers[item['科目编码']]
             assert label in item['可选']
             rules[B._事项键(item)]=(label,'维度:'+label,'本批决定')
     D.应用辅助(books,{},rules,names)
-    return C.准备输出(books,rules,names,C.辅助规则(books,rules,cat),{})
+    return C.准备输出(books,rules,names,C.辅助规则(books,rules),{})
 
 
 class 业务测试(unittest.TestCase):
@@ -74,13 +74,13 @@ class 业务测试(unittest.TestCase):
                     if '营销项目' in x.维度项:
                         # 已确认的项目和未经解释的陌生维度分别验证。
                         x.辅助角色={'营销项目':'项目'}
-                    rs,ns,cat=规则([表([x])])
+                    rs,ns=规则([表([x])])
                     self.assertEqual(B.行候选(x,rs['Z9'],title),(want,))
-                    self.assertEqual(C.辅助规则([表([x])],rs,cat)(x)[:2],x.维度项[want])
+                    self.assertEqual(C.辅助规则([表([x])],rs)(x)[:2],x.维度项[want])
                     rows=[replace(x,辅助记录=(k,*v),维度项={},行类型='辅助明细',金额=(0,100,0,100))
                           for k,v in x.维度项.items()]
                     bs=[表(rows,True,'余额表')]
-                    rs,ns,_=规则(bs)
+                    rs,ns=规则(bs)
                     self.assertEqual(D.余额维度选择(bs,rs,ns)['甲','Z9'][0],want)
 
     def test_精确规则与同名不同编码(self):
@@ -88,7 +88,7 @@ class 业务测试(unittest.TestCase):
             with self.subTest(code=code):
                 r=源(title,'部门 项目',code)
                 other=源(title,'部门 项目','ALT')
-                rs,ns,_=规则([表([r,other])])
+                rs,ns=规则([表([r,other])])
                 self.assertEqual(B.行候选(r,rs[code],title),B.行候选(other,rs['ALT'],title))
                 for role in ('客户','供应商'):
                     if role in title:
@@ -132,7 +132,7 @@ class 业务测试(unittest.TestCase):
         x.名称.update({8:'设备供应商',9:'某银行'})
         x.编码=(*x.编码[:7],'S1','B1','0')
         x.原始组合='.'.join(x.编码)
-        self.assertNotEqual(C.贷款银行(x,{}),('S1','设备供应商'))
+        self.assertNotEqual(C.贷款银行(x),('S1','设备供应商'))
 
     def test_归并保留角色(self):
         rows=[replace(源('其他应付款','',i=i),维度项={k:('Y','共享名称')},金额=(0,100,0,100))
@@ -142,7 +142,7 @@ class 业务测试(unittest.TestCase):
     def test_后续对象变化不得复用(self):
         rows=[源('展务','展馆 片区',i=i) for i in (2,3)]
         bs=[表(rows)]
-        rs,ns,_=规则(bs)
+        rs,ns=规则(bs)
         items=B.汇集疑点(bs,rs,ns,2)
         old=B.判断条件(items[0]) | {'选择':'展馆','依据':'模拟'}
         rows[1].维度项['片区']=('Q','远郊')
@@ -173,26 +173,26 @@ class 业务测试(unittest.TestCase):
         line=replace(base,位置=R.位置('模拟','业务',3),原列={'客户':('A','客户甲'),'部门':('Y','业务部')},
                      行类型='辅助明细',科目级次=None)
         bs=[表([base,line],kind='余额表')]
-        rs,_,cat=规则(bs)
-        self.assertEqual(C.辅助规则(bs,rs,cat)(base),('','',''))
+        rs,_=规则(bs)
+        self.assertEqual(C.辅助规则(bs,rs)(base),('','',''))
 
     def test_歧义时不排除陌生标签(self):
         x=源('销售费用','部门 项目 方案类别')
         bs=[表([x])]
-        rs,ns,_=规则(bs)
+        rs,ns=规则(bs)
         self.assertEqual(set(B.汇集疑点(bs,rs,ns,2)[0]['可选']),set(x.维度项))
 
     def test_本批覆盖过宽偏好(self):
         x=源('管理费用-办公费','部门 费用类别','6602020101')
         bs=[表([x])]
-        rs,_,cat=规则(bs,{'6602020101':['管理费用-办公费','费用细分','专用格式:费用类别']})
-        self.assertEqual(C.辅助规则(bs,rs,cat)(x)[:2],x.维度项['费用类别'])
+        rs,_=规则(bs,{'6602020101':['管理费用-办公费','费用细分','专用格式:费用类别']})
+        self.assertEqual(C.辅助规则(bs,rs)(x)[:2],x.维度项['费用类别'])
 
     def test_同名角色冲突须复核(self):
         x=源('应收账款','客户 供应商')
         x.维度项={'客户':('A','甲'),'供应商':('A','甲')}
         bs=[表([x])]
-        rs,_,_=规则(bs)
+        rs,_=规则(bs)
         import 辅助复核 as A
         snaps=A.保存快照(bs,rs,C.原始维度,D.维度来源)
         trace=('模拟','业务',2,None,'甲','Z9',None,'供应商','A','甲',None,2)
@@ -223,7 +223,7 @@ class 业务测试(unittest.TestCase):
         for x in rows:
             x.辅助角色={'费用承担者':'部门','开支内容':'费用性质'}
         bs=[表(rows,True,'余额表')]
-        rs,ns,_=规则(bs)
+        rs,ns=规则(bs)
         self.assertEqual(D.余额维度选择(bs,rs,ns)['甲','Z9'][0],'开支内容')
 
     def test_相同原标签不同含义不混用(self):
@@ -231,7 +231,7 @@ class 业务测试(unittest.TestCase):
         rows[0].辅助角色={'综合':'人员'}
         rows[1].辅助角色={'综合':'部门'}
         bs=[表(rows)]
-        rs,ns,_=规则(bs)
+        rs,ns=规则(bs)
         self.assertEqual(len(B.汇集疑点(bs,rs,ns,2)),2)
 
     def test_本批规则不覆盖往来身份(self):
@@ -239,8 +239,8 @@ class 业务测试(unittest.TestCase):
         bs=[表([x])]
         rule={'Z9':[x.名称[4],'客户','专用格式:客户']}
         with self.assertRaisesRegex(R.输入错误,'冲突|不得'):
-            rs,_,cat=规则(bs,rule)
-            C.辅助规则(bs,rs,cat)(x)
+            rs,_=规则(bs,rule)
+            C.辅助规则(bs,rs)(x)
 
     def test_合同与贷款行通过扩展辅助匹配(self):
         rows=[]
@@ -263,7 +263,7 @@ class 业务测试(unittest.TestCase):
         rows=[源('展务','展馆 片区',i=i) for i in (2,3)]
         rows[1].维度项['片区']=('N','新区')
         bs=[表(rows)]
-        rs,ns,_=规则(bs)
+        rs,ns=规则(bs)
         item=B.汇集疑点(bs,rs,ns,2)[0]
         self.assertEqual(item['证据'][0]['维度']['片区']['对象数'],2)
         self.assertIn('片区',item['推荐依据'])
@@ -309,7 +309,7 @@ class 业务测试(unittest.TestCase):
         import 辅助复核 as A
         x=源('管理费用','费用项目 部门')
         bs=[表([x],True)]
-        rs,_,_=规则(bs)
+        rs,_=规则(bs)
         snaps=A.保存快照(bs,rs,C.原始维度,D.维度来源)
         trace=('模拟','业务',2,None,'甲','Z9',None,'部门','2','部门甲',None,2)
         A.关联实取角色(snaps,{'序时账':[trace]},rs,D.维度来源)
@@ -320,7 +320,7 @@ class 业务测试(unittest.TestCase):
         x.配套候选={'片区':('R','中区'),'方案':('P','方案甲')}
         x.配套证据=(('片区','R','中区',(100,0)),('方案','P','方案甲',(100,0)))
         bs=[表([x])]
-        rs,ns,_=规则(bs)
+        rs,ns=规则(bs)
         item=B.汇集疑点(bs,rs,ns,2)[0]
         old=B.判断条件(item) | {'选择':'片区','依据':'模拟'}
         x.配套证据=(*x.配套证据,('片区','S','东区',(20,0)))
@@ -332,9 +332,9 @@ class 业务测试(unittest.TestCase):
         first=replace(源('长期借款','贷款行','A'),合同='一')
         second=replace(源('应付利息-借款','部门','B',3),合同='一')
         bs=[表([first,second])]
-        rs,ns,cat=规则(bs)
+        rs,ns=规则(bs)
         snaps=A.保存快照(bs,rs,C.原始维度,D.维度来源)
-        out=C.准备输出(bs,rs,ns,C.辅助规则(bs,rs,cat),{})
+        out=C.准备输出(bs,rs,ns,C.辅助规则(bs,rs),{})
         self.assertEqual(out[1]['序时账'][1][7:10],('贷款银行','1','贷款行甲'))
         A.关联实取角色(snaps,out[1],rs,D.维度来源)
         self.assertFalse(A.主辅助异常核查(snaps,D.维度来源))
@@ -346,7 +346,7 @@ class 业务测试(unittest.TestCase):
         base=replace(源('管理费用',''),金额=(0,100,0,100),行类型='科目汇总',末级=True)
         other=[replace(base,辅助记录=(k,'X',k+'甲'),行类型='辅助明细') for k in ('费用性质','薪酬性质')]
         bs=[表([base,*other],True,'余额表')]
-        rs,ns,_=规则(bs)
+        rs,ns=规则(bs)
         D.应用辅助(bs,{},rs,ns)
         self.assertEqual([r.行类型 for r in bs[0].行],['科目汇总','辅助明细'])
 

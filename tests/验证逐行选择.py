@@ -125,7 +125,7 @@ class 逐行选择测试(unittest.TestCase):
         self.assertEqual(凭证['4'][8:10], ('S1', '乙供应商'))
         self.assertEqual(凭证['5'][8:10], ('S1', '乙供应商'))
         self.assertEqual(凭证['6'][8:10], (None, None))
-        待核 = self.结果('清洗核对', '待核记录')[1:]
+        待核 = self.结果('清洗核对', '转换差异')[1:]
         self.assertFalse([r for r in 待核 if str(r[2]) == '1122'], f'第6笔不应产生缺项提示：{待核}')
 
     def test_客户供应商中性科目仅两者可选(self):
@@ -352,7 +352,7 @@ class 逐行选择测试(unittest.TestCase):
             ('B01', '乙行'), ('B02', '丙行'), ('B03', '甲行'), ('T01', '示例'), (None, None)])
         来源 = [r for r in self.结果('清洗核对', '序时账来源')[1:] if str(r[5]) == '6601']
         self.assertEqual([r[7] for r in 来源], ['银行账号', '银行账户', '银行', '合同', None])
-        待核 = self.结果('清洗核对', '待核记录')[1:]
+        待核 = self.结果('清洗核对', '转换差异')[1:]
         self.assertFalse([r for r in 待核 if str(r[2]) == '6601'], f'仅空占位或原标签不应误报待核：{待核}')
 
     def test_十段项目占位跳过且借款仅部门不硬找贷款行(self):
@@ -388,7 +388,7 @@ class 逐行选择测试(unittest.TestCase):
         来源 = [r for r in self.结果('清洗核对', '序时账来源')[1:] if str(r[5]) in codes]
         self.assertTrue(来源)
         self.assertTrue(all(r[7] is None for r in 来源), f'无实际维度来源标签应为空：{来源}')
-        待核 = self.结果('清洗核对', '待核记录')[1:]
+        待核 = self.结果('清洗核对', '转换差异')[1:]
         self.assertEqual(待核, [])
 
 

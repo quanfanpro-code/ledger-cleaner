@@ -628,7 +628,6 @@ def 匹配流水(book, extra):
                 记录(book,'原表未区分分录，保留凭证辅助金额',choices[0],item)
                 record = book.补充核对[-1]
                 book.补充核对[-1] = (record[0],'；'.join(str(r.位置) for r in choices),*record[2:])
-                book.警示.append((item.位置,'原表未区分分录','原分录分别保留；该对象金额已保存在辅助匹配，仅归属到凭证'))
             break
         pending = rest
     book.流水匹配缓存 = (extra, attached)
@@ -849,7 +848,6 @@ def 整理分录(journal, extra, rules, names, chosen):
                 raise 输入错误(f'{row.位置} 序时账与辅助序时账登记的对象不同。')
             partial = selected and 汇总(selected,2)!=row.金额
             if partial:
-                journal.警示.append((row.位置,'辅助序时账仅列该对象的部分金额','原分录已登记同一对象，采用原分录全额'))
                 gap = tuple(a-b for a,b in zip(row.金额,汇总(selected,2),strict=True))
                 记录(journal,'该对象原分录中未在辅助序时账另列的金额',row,replace(row,辅助记录=(label,next(iter(codes),''),direct[1]),金额=gap))
             for i in audit_rows:
@@ -862,18 +860,17 @@ def 整理分录(journal, extra, rules, names, chosen):
         if len({规范(item.辅助记录[0]) for item in selected}) > 1:
             raise 输入错误(f'{row.位置} 有多个符合规则的辅助维度，请确认应使用哪一项。')
         objects = sorted({(item.辅助记录[1],item.辅助记录[2]) for item in selected})
-        warning = '辅助明细只覆盖部分分录金额，分项金额见辅助匹配' if 汇总(selected,2) != row.金额 else ''
         if len(objects) == 1:
             token,name = objects[0]
             if loan_rule:
                 row.贷款行 = token,name
             else:
-                row.辅助指定 = token,name,warning
+                row.辅助指定 = token,name,''
         elif loan_rule:
             row.辅助指定 = '','贷款银行待核','同一条分录对应多个贷款银行，请核对贷款归属'
         else:
             tokens = '；'.join(token or '未登记编码' for token,_ in objects) if any(token for token,_ in objects) else ''
-            row.辅助指定 = tokens,'；'.join(name for _,name in objects),warning
+            row.辅助指定 = tokens,'；'.join(name for _,name in objects),''
         row.辅助分项 = tuple((item.辅助记录[1],item.辅助记录[2],item.金额) for item in selected)
         selected_parts[scope].extend(selected)
     return selected_parts
@@ -917,34 +914,21 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, p
         if not selected and key[1] in candidate_codes and (extra is not None or not items):
             jparts = journal_parts.get(key,())
             opening,debit,credit,closing = base.金额
-            if not period_matches or not jparts or key[0] == '本批账套':
-                balance.警示.append((base.位置,'序时账辅助待补录','已找到同科目辅助分录，请先核实公司和余额表的起止月份'))
-            elif 汇总(by_account[key],2) != (debit,credit) or opening+debit-credit != closing:
-                balance.警示.append((base.位置,'序时账辅助待补录','借贷发生额未逐项对上，或科目期初加借减贷与期末不一致'))
-            else:
+            if (period_matches and jparts and key[0]!='本批账套'
+                    and 汇总(by_account[key],2)==(debit,credit) and opening+debit-credit==closing):
                 for item in jparts:
                     d,c = item.金额
                     selected.append(replace(item,金额=(0,d,c,d-c)))
                     记录(balance,'仅分配序时账已知发生额，期初未分配',base,selected[-1])
-                balance.警示.append((base.位置,'已补入本期辅助项目','项目期末仅列可确认的净变动，未知期初和未归属发生额另列'))
         if not selected:
             # 由统一写出逻辑识别原行自带的对象，科目行与辅助行分别展示。
             base.辅助指定 = None
-            if items:
-                balance.警示.append((base.位置,'缺少所选维度的余额明细','该科目保留汇总，不按其他维度或未知期初拆分'))
             output.extend(待核证据(item) for item in unclassified)
             continue
         groups = defaultdict(list)
         for item in selected:
             _,code,name = item.辅助记录
             groups[(item.辅助记录[0],code,name,None if 有值(code) else str(item.位置))].append(item)
-        by_code = defaultdict(set)
-        for role,code,name,_ in groups:
-            if code:
-                by_code[role,code].add(规范(name))
-        conflicts = sorted(code for (_,code),labels in by_code.items() if len(labels) > 1)
-        if conflicts:
-            raise 输入错误(f'{base.位置} 的辅助编码 {conflicts[0]} 对应多个名称，请确认后归并。')
         for (_,code,name,_), group in groups.items():
             output.append(replace(group[0],金额=汇总(group,4),行类型='辅助明细',辅助指定=(code,name,''),
                                   来源位置=tuple(r.位置 for r in group)))
@@ -959,8 +943,7 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, p
                     if (base.金额[i]>=0 and difference[i]<0 and all(r.金额[i]>=0 for r in selected)
                         or base.金额[i]<=0 and difference[i]>0 and all(r.金额[i]<=0 for r in selected)):
                         raise 输入错误(f'{base.位置} 已选辅助的借方或贷方发生额超过科目原数，无法确认剩余金额。')
-            issue = '' if supported else '期初或其他金额保留为未列明，未分摊给已有辅助项目'
-            output.append(replace(base,金额=difference,行类型=未列明,辅助指定=('',未列明,issue)))
+            output.append(replace(base,金额=difference,行类型=未列明,辅助指定=('',未列明,'')))
         output.extend(待核证据(item) for item in unclassified)
     balance.行 = output
 

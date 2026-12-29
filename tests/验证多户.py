@@ -64,10 +64,10 @@ class 分户(unittest.TestCase):
         self.assertEqual(self.读(res/'A2 夏木'/'年度未注明_夏木_科目余额表.xlsx')[0][6],10)
         self.assertEqual(self.读(res/'C3 秋石'/'年度未注明_秋石_科目余额表.xlsx'),[])
 
-    def test_同码异名(self):
+    def test_公司编号不能指向多家分户(self):
         self.跑(self.流水([('A','甲',10),('A','乙',20)]),error='公司标识冲突')
 
-    def test_同名异码(self):
+    def test_公司名称不能指向多个分户编号(self):
         self.跑(self.流水([('A','夏木',10),('B','夏木',20)]),error='公司标识冲突')
 
     def test_独立表头乱序累计与跨公司同号(self):
@@ -158,7 +158,7 @@ class 分户(unittest.TestCase):
         self.assertEqual(p.returncode,0,p.stderr)
         result=Path(p.stdout.split('成果目录：')[-1].strip())
         self.assertEqual(self.读(next(result.glob('*_科目余额表.xlsx')))[0][6:8],(13,4))
-        fields={r[3]:r[4] for r in self.读(next(result.glob('*_清洗核对.xlsx')),'字段定位')}
+        fields={r[3]:r[4] for r in self.读(next(result.glob('*_清洗核对.xlsx')),'读取与取数说明')}
         self.assertEqual((fields['借方'],fields['贷方']),('G','H'))
 
     def test_年度和月份分列时按各户年度归档(self):

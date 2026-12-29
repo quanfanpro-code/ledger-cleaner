@@ -10,7 +10,7 @@ class 辅助证据(unittest.TestCase):
         y=replace(源('押金','供应商 客户',i=3),编码=('乙',*x.编码[1:]))
         for rows in ([y],[x,y],[y,x]):
             bs=[表(rows)]
-            rs,ns,_=规则(bs)
+            rs,ns=规则(bs)
             items=B.汇集疑点(bs,rs,ns,2)
             self.assertEqual([(i['公司'],i['科目名称']) for i in items],[('乙','押金')])
 
@@ -79,7 +79,7 @@ class 辅助证据(unittest.TestCase):
             x.配套候选={'部门':('D','甲部'),'费用项目':('F',names[0])}
             x.配套证据=tuple(('费用项目','F',n,(10,0)) for n in names)
             bs=[表([x])]
-            rs,ns,_=规则(bs)
+            rs,ns=规则(bs)
             items=B.汇集疑点(bs,rs,ns,2)
             self.assertEqual(len(items),1)
             self.assertEqual(items[0]['证据'][0]['维度']['费用项目']['借方'],'0.20')
@@ -87,13 +87,13 @@ class 辅助证据(unittest.TestCase):
     def test_同组分录允许相反答案且可复用(self):
         rows=[replace(源('其他应付款','客户 供应商',i=i),摘要=s) for i,s in [(2,'退给购方'),(3,'退给供方')]]
         bs=[表(rows)]
-        rs,ns,_=规则(bs)
+        rs,ns=规则(bs)
         item,=B.汇集疑点(bs,rs,ns,2)
         self.assertEqual([x['摘要'] for x in item['分录']],['退给购方','退给供方'])
         reply={'维度':'客户','依据':'购方押金','逐笔':{'2':{'维度':'供应商','依据':'供方押金'}}}
         rs[B._事项键(item)]=B.解析答复(item,reply,False)
         saved=B.已验证方案([], [item],rs)['判断']
-        next_rules,_,_=规则(bs)
+        next_rules,_=规则(bs)
         self.assertFalse(B.复用判断([item],saved,next_rules))
         for rules in (rs,next_rules):
             self.assertEqual([B.行有效规则(x,rules)[0] for x in rows],['客户','供应商'])
@@ -109,7 +109,7 @@ class 辅助证据(unittest.TestCase):
         y=replace(源('应付利息-借款','部门 合同编号','B',3),合同='CT')
         y.维度项['合同编号']=('CT','合同甲')
         bs=[表([x,y])]
-        rs,ns,_=规则(bs)
+        rs,ns=规则(bs)
         self.assertFalse(B.汇集疑点(bs,rs,ns,2))
         self.assertEqual(实取([x,y])[1]['序时账'][1][7],'贷款银行')
 
@@ -117,8 +117,8 @@ class 辅助证据(unittest.TestCase):
         base=replace(源('管理费用','部门 费用类别'),金额=(0,100,0,100),行类型='科目汇总',科目级次=1)
         book=表([base],kind='余额表')
         book.控制合计=base.金额
-        rs,ns,cat=规则([book])
-        out=C.准备输出([book],rs,ns,C.辅助规则([book],rs,cat),{})
+        rs,ns=规则([book])
+        out=C.准备输出([book],rs,ns,C.辅助规则([book],rs),{})
         self.assertEqual([r[3] for r in out[0]['余额表']],[None,'费用类别甲'])
 
     def test_陌生项目不能靠后缀排除(self):
@@ -137,7 +137,7 @@ class 辅助证据(unittest.TestCase):
         x.配套候选={'方案':('P','方案甲'),'片区':('F','南区')}
         x.配套证据=(('方案','P','方案甲',(25,0)),('片区','F','南区',(100,0)))
         bs=[表([x])]
-        rs,ns,_=规则(bs)
+        rs,ns=规则(bs)
         item,=B.汇集疑点(bs,rs,ns,2)
         stats=item['证据'][0]['维度']['方案']
         self.assertEqual((stats['借方'],stats['对应分录借方']),('0.25','1.00'))

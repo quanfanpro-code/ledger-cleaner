@@ -1,5 +1,5 @@
 ﻿"""识别 Excel 账表并统一账户组合和分列账表的读取结果。"""
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -85,6 +85,8 @@ def 有值(value):
     '期末借方': '期末借方|期末余额借方|期末余额借方金额|期末借方余额|closing debit',
     '期末贷方': '期末贷方|期末余额贷方|期末余额贷方金额|期末贷方余额|closing credit',
     '方向': '借贷方向|余额方向',
+    '期初方向': '期初方向|年初方向|方向',
+    '期末方向': '期末方向|方向',
 }
 字段 = {key: {规范(x) for x in names.split('|')} for key, names in 字段.items()}
 累计标签 = ('本年累计','年度累计','年累计','yeartodate','ytd')
@@ -156,6 +158,7 @@ class 行:
     实有维度: tuple | None = None
     辅助角色: dict = field(default_factory=dict)
     判断科目: str = ''
+    合计原文: str = ''
 
     def 原辅助记录(self):
         dim,code,name = self.辅助记录
@@ -179,6 +182,7 @@ class 表:
     源行数: int | None = None
     控制合计: tuple | None = None
     集团控制: list = field(default_factory=list)
+    表尾控制: tuple | None = None
     标注年度: tuple = ()
     列依据: str = ''
     发生额样本: list = field(default_factory=list)
@@ -276,7 +280,7 @@ def 展开表头(raw, merges):
     return grid
 
 
-def 查看结构(path, row_limit):
+def 查看结构(path, row_limit, extended=True):
     """列出原始单元格、合并范围及公式位置，供 Agent 建立版式方案。"""
     book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
     try:
@@ -291,13 +295,36 @@ def 查看结构(path, row_limit):
                 number = int(re.search(r'\d+$',cell)[0])
                 if number <= row_limit:
                     missing_by_row[number].append(cell)
-            for number, row in enumerate(sheet.iter_rows(max_row=row_limit, values_only=True), 1):
+            tail, samples = deque(maxlen=3), {}
+            examples,labels = {},defaultdict(dict)
+            special = re.compile(r'^[−+-]\s+\d|【[^】]+[:：]|科目合计\s*$')
+            for number, row in enumerate(sheet.iter_rows(max_row=None if extended else row_limit,values_only=True), 1):
                 cells = {get_column_letter(col):value for col,value in enumerate(row,1) if value is not None}
+                if cells:
+                    tail.append({'行号':number,'单元格':cells})
+                for col,value in cells.items():
+                    if not isinstance(value,str) or not value:
+                        continue
+                    if special.search(value):
+                        samples.setdefault((col, value.lstrip()[:1] if '科目合计' not in value else '合计'),
+                                           {'位置':f'{col}{number}','原值':value})
+                    if value in ('借','贷','借方','贷方','平','CR','DR') or value.endswith('科目合计'):
+                        key = (col,'合计' if value.endswith('科目合计') else value)
+                        if key not in examples and len(examples)<24:
+                            examples[key] = {'行号':number,'单元格':cells}
+                    if '：' in value or ':' in value:
+                        for label in re.findall(r'(?:^【?|[【;；|｜\n])\s*([^【】;；|｜\r\n:：]{1,24})[:：]',value):
+                            if len(labels[col])<64 and not label.strip().isdigit():
+                                labels[col][label.strip()] = None
+                if number > row_limit:
+                    continue
                 missing = sorted(missing_by_row.get(number,()))
                 if cells or missing:
                     data.append({'行号':number,'单元格':cells,'未计算公式':missing})
             result.append({
                 '名称':sheet.title, '可见性':sheet.sheet_state, '样例行':data,
+                '方向及合计':list(examples.values()),'标签示例':{k:list(v) for k,v in labels.items()},
+                '尾行':list(tail) if extended else [], '格式样例':list(samples.values())[:20],
                 '合并区域':[f'{get_column_letter(a)}{b}:{get_column_letter(c)}{d}'
                            for a,b,c,d in merges if b <= row_limit],
             })
@@ -368,7 +395,7 @@ def 必需字段(kind, fields):
 def 币种表头(grid, end, col):
     for row in reversed(grid[max(0,end-5):end]):
         label = 规范(row[col]) if col < len(row) else ''
-        if '本位币' in label or 'accounted' in label:
+        if '本位币' in label or label in ('本币','本币金额') or 'accounted' in label:
             return '本位币'
         if any(term in label for term in ('原币','外币','交易币','entered','foreigncurrency')):
             return '原币'
@@ -575,6 +602,14 @@ def 年度优先(grid, columns, period, position):
     if len(chosen_currency)!=1:
         raise 输入错误(f'{position} 已选借贷列币种不一致。')
     currency = next(iter(chosen_currency))
+    currencies = set()
+    for k in 金额字段 & columns.keys():
+        col = columns[k]
+        if any(规范(row[col]) in ('数量','单价','借方数量','贷方数量') for row in grid[-2:] if col<len(row)):
+            raise 输入错误(f'{position} 的{k}选到了数量或单价列 {get_column_letter(col+1)}。')
+        currencies.add(币种表头(grid,end,col))
+    if len(currencies-{''})>1:
+        raise 输入错误(f'{position} 余额与发生额的币种不一致。')
     for col,label in enumerate(labels):
         if 币种表头(grid,end,col)!=currency:
             continue
@@ -601,6 +636,8 @@ def 年度优先(grid, columns, period, position):
                 raise 输入错误(f'{position} 年度优先取数时「{k}」不能唯一确定，请确认完整年度列。')
             changes[k] = options[0]
     complete = bool(annual and opening)
+    if '期初' in changes and '期初方向' in columns:
+        raise 输入错误(f'{position} 改取年初金额时须一并确认对应的年初方向。')
     if not changes:
         return ('年初余额和本年累计，'+_列说明(columns) if complete else ''),complete
     updated = columns | changes
@@ -911,6 +948,7 @@ def 金额(value, position, column, precision):
     if value is None or (isinstance(value, str) and not value.strip()):
         return 0
     raw = unicodedata.normalize('NFKC', str(value)).strip().replace('−', '-')
+    raw = re.sub(r'^([+-])\s+(?=\d)',r'\1',raw)
     if raw.startswith('(') and raw.endswith(')'):
         raw = '-' + raw[1:-1].strip()
     if raw in ('-', '—', '–'):
@@ -1069,6 +1107,7 @@ def 行会计期间(row):
 
 def 表头期间(top_text):
     for pattern in (
+        r'期间\s*[:：]\s*((?:19|20)\d{2})\.(\d{1,2})\s*[-—~～至]\s*((?:19|20)\d{2})\.(\d{1,2})(?![.\d])',
         r'(?:开始|起始)期间\s*[:：]\s*((?:19|20)\d{2})年\s*(\d{1,2})[期月]\s*[;；,，\s]+(?:结束|截止)期间\s*[:：]\s*((?:19|20)\d{2})年\s*(\d{1,2})[期月]',
         r'((?:19|20)\d{2})年\s*(\d{1,2})月?\s*(?:至|到|[-—~～])\s*(?:((?:19|20)\d{2})年)?\s*(\d{1,2})月',
         r'((?:19|20)\d{2})[-/年](\d{1,2})月?\s*(?:至|到|[~～])\s*((?:19|20)\d{2})[-/年](\d{1,2})',
@@ -1122,16 +1161,41 @@ def 组合原文(val,pos):
     return raw or joined
 
 
+def 合计科目(identity):
+    return re.fullmatch(r'([^\\\s]+)\\(.+)科目合计',identity)
+
+
 def 拆维度(value, pos):
     result = {}
-    for part in re.split(r'[;；|｜\r\n]+(?=\s*[^;；|｜\r\n:：]+[:：])',value):
+    bracket = value.startswith('【') and not re.match(r'^【[^【】：:]+】\s*[:：]',value)
+    if bracket:
+        parts = []
+        depth = 0
+        for i,ch in enumerate(value):
+            if ch=='【':
+                if not depth:
+                    start = i+1
+                depth += 1
+            elif ch=='】' and depth:
+                depth -= 1
+                if not depth:
+                    parts.append(value[start:i])
+            elif not depth and not ch.isspace():
+                raise 输入错误(f'{pos} 辅助标签之间有未识别内容。')
+        if depth or any(not p.strip() for p in parts):
+            raise 输入错误(f'{pos} 辅助标签未完整配对，请核实原文。')
+    else:
+        parts = re.split(r'[;；|｜\r\n]+(?=\s*[^;；|｜\r\n:：]+[:：])',value)
+    for part in parts:
         if not part.strip():
             continue
         pair = re.split('[:：]',part,maxsplit=1)
         if len(pair)!=2 or not pair[0].strip():
             raise 输入错误(f'{pos} 辅助维度缺少名称或分隔符。')
         label, name = (s.strip() for s in pair)
-        if re.search(r'[,，/]\s*[^,，/:：]+[:：]',name):
+        if bracket and name=='~':
+            name = ''
+        if not bracket and re.search(r'[,，/]\s*[^,，/:：]+[:：]',name):
             raise 输入错误(f'{pos} 辅助维度分隔不明确，请核实原文。')
         # 只拆解形如“对象编码,对象名称”的有序对，保留名称内部的标点。
         match = re.fullmatch(r'([A-Za-z0-9][A-Za-z0-9_.-]*)\s*[,，]\s*(.+)',name)
@@ -1248,6 +1312,9 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
     for base in ('期初', '期末'):
         if kind == '余额表' and base in columns and {base+'借方',base+'贷方'} <= columns.keys():
             raise 输入错误(f'{path.name} / {sheet.title} 同时有带符号{base}与{base}借贷两列，请确认使用哪组。')
+    dual = {'期初方向','期末方向'} & columns.keys()
+    if dual and (kind!='余额表' or len(dual)!=2 or '方向' in columns or not {'期初','期末'} <= columns.keys()):
+        raise 输入错误(f'{path.name} 独立方向须与期初和期末单列余额成对确认。')
     split_layout = '组合' not in columns
     identity_field = '科目编码' if split_layout else '组合'
     header_code,full_name = 表头单位(raw[:end]) if split_layout else ('','')
@@ -1258,8 +1325,10 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
     company = header_company or supplied
     width = max(max(columns.values())+1, min(12, max(map(len, raw))))
     rows, totals, warnings, controls = [], [], [], []
+    whole_totals = []
     header_fallback = []
     span_start = defaultdict(list)
+    横向合并 = {}
     active = {}
     amount_keys = ['借方','贷方'] if kind == '序时账' else ['期初','借方','贷方','期末']
     top_text = ' '.join(文本(v) for row in raw[:end] for v in row if isinstance(v, str))
@@ -1282,6 +1351,9 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
         affected = [name for name,col in columns.items() if left <= col+1 <= right]
         if not affected:
             continue
+        if left != right and top == bottom:
+            横向合并[top] = affected[0]
+            continue
         if left != right or (affected[0] in 金额字段 and top != bottom):
             raise 输入错误(f'{path.name} / {sheet.title} 第{top}行：数据区合并跨越{affected[0]}列，请拆分后确认原值。')
         if top != bottom:
@@ -1291,6 +1363,11 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
                               for key in used_amounts if columns[key] < len(row))
     if re.search(r'单位\s*[:：]?\s*(?:人民币\s*)?[万千百]元', top_text) or re.search(r'[万千百]元', amount_headers):
         raise 输入错误(f'{path.name} / {sheet.title} 的报表金额单位不是元，请确认如何换算后再处理。')
+    # 只有未选的同格辅助能逐项证实独立列仍是编码名称对时，才要求重新确认。
+    combined = []
+    if split_layout and layout.get('辅助维度') and not {'维度组合','合并辅助'}.intersection(columns):
+        combined = [i for i,label in enumerate(raw[end-1]) if i<width and i not in columns.values()
+                    and 规范(label) in 字段['维度组合']]
     formula_watch = 待查公式列(columns, 发生额)
     凭证续行 = bool(layout.get('凭证续行'))
     续行来源 = None
@@ -1315,21 +1392,35 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
             ref = f'{get_column_letter(col+1)}{number}'
             if ref in formulas:
                 raise 输入错误(f'{pos} {ref} 的{key}公式没有已保存的计算结果。请在Excel重新计算并保存源文件。')
+        if any(isinstance(v,str) and '打印日期' in v for v in values):
+            texts = [文本(v) for v in values if 文本(v)]
+            if (any(re.match(r'打印人\s*[:：]',v) for v in texts)
+                    and any(re.match(r'第\s*[(（]?\d',v) for v in texts)
+                    and all(re.fullmatch(r'【[^】]+】|打印(?:日期|人)\s*[:：].+|第[^页]+页[，, ]*共[^页]+页',v) for v in texts)):
+                totals.append((number,'打印页脚'))
+                continue
+        if number in 横向合并:
+            raise 输入错误(f'{pos}：数据区合并跨越{横向合并[number]}列，请拆分后确认原值。')
         identity = identifier(identity_field)
         if 规范(identity) in 字段[identity_field] | extra.get(identity_field, set()):
+            if any(isinstance(val(k),(int,float)) or re.search(r'\d',文本(val(k))) for k in used_amounts):
+                raise 输入错误(f'{pos} 疑似重复表头含金额，请核实，不能自动跳过。')
             for key in columns:
                 col = columns[key]
                 if key.startswith('扩展:'):
                     if 规范(values[col]) != 规范(raw[end-1][col]):
                         raise 输入错误(f'{pos} 重复表头的扩展辅助列已改变。')
                     continue
-                names = 字段[key] | extra.get(key, set())
+                names = 字段.get(key,set()) | extra.get(key, set())
                 found = [i for i,cell in enumerate(values) if 规范(cell) in names]
                 if found and col not in found:
                     raise 输入错误(f'{pos} 重复表头的「{key}」列发生变化，请确认是否分开清洗。')
             continue
         money_values = [val(key) for key in used_amounts]
         if not 有值(identity) and all(v is None or not 文本(v) or 规范(v) in 单位 for v in money_values):
+            if any(文本(v) in ('合计','总计','小计') for v in values) and not (文本(val('日期')) or identifier('凭证号')):
+                totals.append((number,'合计'))
+                continue
             if val('日期') or val('凭证号'):
                 raise 输入错误(f'{pos} 有凭证信息，「{identity_field}」为空。')
             continue
@@ -1340,18 +1431,34 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
             return amount(key+'借方') - amount(key+'贷方')
 
         total_labels = r'(?:总计|合计|小计|累计|本页合计|本期合计|本年合计|grand total|total)\s*[:：]?'
-        if not 有值(identity) or re.fullmatch(total_labels,identity,re.I) or (not split_layout and not 组合格式.fullmatch(identity)):
+        is_total = not 有值(identity) or re.fullmatch(total_labels,identity,re.I) or (not split_layout and not 组合格式.fullmatch(identity))
+        rollup = ''
+        if is_total:
             rollup = next((文本(x) for x in values if re.fullmatch(total_labels, 文本(x), re.I)), '')
-            if rollup and not (val('日期') or val('凭证号')):
-                continue
-            if split_layout:
+            if rollup and not (文本(val('日期')) or identifier('凭证号')):
+                totals.append((number,rollup))
+                if (规范(rollup) not in ('合计','总计','grandtotal','total')
+                        or not (文本(val('借方')) or 文本(val('贷方')))):
+                    continue
+            elif split_layout:
                 raise 输入错误(f'{pos} 有金额但无法确认科目编码：{identity or "空白"}。')
-            raise 输入错误(f'{pos} 的账户组合无法识别，预期为10段编码：{identity or "空白"}。请先核对版式。')
+            else:
+                raise 输入错误(f'{pos} 的账户组合无法识别，预期为10段编码：{identity or "空白"}。请先核对版式。')
         amounts = tuple(amount(key) for key in amount_keys)
+        if dual:
+            opening, debit, credit, closing = amounts
+            opening = 余额方向(val('期初方向'),(opening,0,0,0),pos)[1][0]
+            closing = 余额方向(val('期末方向'),(0,0,0,closing),pos)[1][3]
+            amounts = opening,debit,credit,closing
         if kind == '余额表' and '方向' in columns:
             side,signed = 余额方向(val('方向'),amounts,pos)
             amounts = (signed[0] if '期初' in columns else amounts[0],amounts[1],amounts[2],
                        signed[3] if '期末' in columns else amounts[3])
+        if is_total:
+            def present(k):
+                return any(文本(val(k+x)) for x in ('','借方','贷方'))
+            whole_totals.append((pos,tuple(a if present(k) else None for k,a in zip(amount_keys,amounts))))
+            continue
         if split_layout:
             blank_org = ('公司' in columns or '公司编码' in columns) and not (有值(val('公司')) or 有值(val('公司编码')))
             if kind=='余额表' and blank_org and not company:
@@ -1360,6 +1467,14 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
                 controls.append((pos,identity,amounts))
                 continue
             parts,names,lender,contract,conflict = 分列数据(val,identifier,columns,company,pos)
+            subtotal = 合计科目(identity) if kind=='余额表' else None
+            if subtotal:
+                if names.get(4) and names[4] not in (subtotal[2],identity.removesuffix('科目合计')):
+                    raise 输入错误(f'{pos} 科目合计与名称列不一致。')
+                parts = (*parts[:3],subtotal[1],*parts[4:])
+                names[4] = subtotal[2]
+            elif names.get(4,'').startswith(identity+'\\'):
+                names[4] = names[4][len(identity)+1:]
             row = 行(pos,parts,names,amounts,分列=True,贷款行=lender,合同=contract,
                     往来冲突=conflict,银行账号=identifier('银行账号'))
             row.名称作标识 = not 有值(identifier('公司编码')) and bool(names.get(1) or (full_name and not header_code))
@@ -1367,6 +1482,11 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
                                  and not 有值(identifier('公司编码')))
             row.维度原文 = 组合原文(val,pos)
             row.维度项 = 拆维度(row.维度原文,pos)
+            if subtotal:
+                if row.维度原文:
+                    raise 输入错误(f'{pos} 科目合计带辅助对象，无法确认行类型。')
+                row.行类型 = '科目汇总'
+                row.合计原文 = identity
             if blank_org and company:
                 header_fallback.append(row)
         else:
@@ -1424,6 +1544,19 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
             if kind == '余额表' and not row.行类型 and row.科目级次 is not None:
                 row.行类型 = '科目汇总'
         记下确认维度(row, layout, identifier, val)
+        for col in combined:
+            if not values[col]:
+                continue
+            try:
+                source = 拆维度(文本(values[col]),pos)
+            except 输入错误:
+                continue
+            for label,(code,name) in source.items():
+                token,direct = row.原列.get(label,('',''))
+                if code and name and not token and direct in (code+','+name,code+'，'+name):
+                    letter = get_column_letter(col+1)
+                    raise 输入错误(f'{pos} {letter}{number} 可核实「{label}」的编码与名称，'
+                                 f'当前把两者都作名称。请用 --查标签 对照后改用 维度组合={letter} 或分开指定编码、名称。')
         if kind == '余额表' and (发生额 or 期间跨年(period or period_hint)):
             记录发生额(发生额样本, row, row.编码[3], amounts, values, 发生额, pos, precision)
         rows.append(row)
@@ -1457,6 +1590,9 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
                 kept_samples, 发生额, columns, f'{path.name} / {sheet.title}', precision)
     method = '版式方案' if layout else ('分列自动识别' if split_layout else '账户组合自动识别')
     result = 表(kind,path.name,sheet.title,end,columns,rows,totals,period,warnings,method,集团控制=controls,标注年度=表头年度(top_text),列依据=列依据,年初累计=年初累计)
+    # 唯一、末尾且带发生额的整表合计才用作独立控制，页计和科目小计不混入。
+    if len(whole_totals)==1 and whole_totals[0][0].行>max(r.位置.行 for r in rows):
+        result.表尾控制 = whole_totals[0]
     result.表头指纹 = 表头指纹(展开表头(raw[:end],merges))
     result.发生额样本 = kept_samples
     result.发生额分组 = 发生额

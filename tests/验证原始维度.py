@@ -55,7 +55,7 @@ class 原始维度(unittest.TestCase):
             账户规则([book],{}, {},{},dims)
         rules = {'1475':['合同履约成本','项目编号','专用格式:项目编号']}
         for actual in (dims,{}):
-            chosen,_,_=账户规则([book],rules,rules,{},actual)
+            chosen,_=账户规则([book],rules,rules,{},actual)
             self.assertEqual(chosen['1475'][1],'专用格式:项目编号')
         with self.assertRaisesRegex(输入错误,'未在原表找到'):
             账户规则([book],rules,rules,{},{'1475':{'客户'}})

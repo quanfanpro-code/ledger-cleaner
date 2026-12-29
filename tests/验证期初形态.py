@@ -163,7 +163,7 @@ class 期初形态入口(unittest.TestCase):
         self.assertEqual(rows[1][8], 20)
         report = next(result.glob('*_清洗核对.xlsx'))
         book = load_workbook(report, read_only=True, data_only=True)
-        pending = list(book['待核记录'].values)
+        pending = list(book['转换差异'].values)
         book.close()
         self.assertEqual(len(pending), 1)
 
@@ -212,7 +212,7 @@ class 期初形态核对页(unittest.TestCase):
         result = Path(process.stdout.split('成果目录：')[-1].strip())
         report = next(result.glob('*_清洗核对.xlsx'))
         book = load_workbook(report, read_only=True, data_only=True)
-        rows = list(book['读表结果'].values)
+        rows = list(book['读取与取数说明'].values)
         book.close()
         self.assertEqual(rows[0][-3:], ('公司/期间', '期初形态', '判别依据'))
         details = [row for row in rows[1:] if row[-3] is not None]
@@ -321,7 +321,7 @@ class 未计算公式发生额(unittest.TestCase):
                         folder = Path(result.stdout.split('成果目录：')[-1].strip())
                         report = next(folder.glob('*_清洗核对.xlsx'))
                         book = load_workbook(report, read_only=True, data_only=True)
-                        rows = list(book['读表结果'].values)
+                        rows = list(book['读取与取数说明'].values)
                         book.close()
                         self.assertTrue(any('截止月当月表（仅本期式成立，不能直接当年初）' in str(row) for row in rows))
                         self.assertTrue(any('未核实0' in str(row) for row in rows))
@@ -340,7 +340,7 @@ class 未计算公式发生额(unittest.TestCase):
                         folder = Path(result.stdout.split('成果目录：')[-1].strip())
                         report = next(folder.glob('*_清洗核对.xlsx'))
                         book = load_workbook(report, read_only=True, data_only=True)
-                        rows = list(book['读表结果'].values)
+                        rows = list(book['读取与取数说明'].values)
                         book.close()
                         self.assertTrue(any('年初表（两式均成立，优先按年初表处理）' in str(row) for row in rows))
 
