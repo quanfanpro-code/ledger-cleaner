@@ -71,6 +71,9 @@ class 业务测试(unittest.TestCase):
             for title,seq in ((name,labels),('Z9\\'+name.replace('-','\\'),' '.join(reversed(labels.split())))):
                 with self.subTest(title=title):
                     x=源(title,seq)
+                    if '营销项目' in x.维度项:
+                        # 已确认的项目和未经解释的陌生维度分别验证。
+                        x.辅助角色={'营销项目':'项目'}
                     rs,ns,cat=规则([表([x])])
                     self.assertEqual(B.行候选(x,rs['Z9'],title),(want,))
                     self.assertEqual(C.辅助规则([表([x])],rs,cat)(x)[:2],x.维度项[want])

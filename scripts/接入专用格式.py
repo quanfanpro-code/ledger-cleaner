@@ -14,9 +14,11 @@ from openpyxl.utils.cell import get_column_letter
 from 读取账表 import (
     位置, 展开表头, 表头指纹, 年度优先, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头单位, 表头年度, 确认报表期间, 解析科目级次,
     行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 分列数据, 余额方向, 核实分录日期, 会计年月, 累计标签, _列说明,
-    金额文字, 记下确认维度, 核对跨年发生额, 记录发生额, 期间跨年, 待查公式列,
+    金额文字, 记下确认维度, 拆维度, 组合原文, 核对跨年发生额, 记录发生额, 期间跨年, 待查公式列,
 )
 
+
+from 辅助选择 import 本户
 
 名称映射 = {
     '科目编码': '科目编号|科目编码|会计科目编码',
@@ -54,6 +56,7 @@ for key in ('日期','凭证号','凭证类型','行号','摘要','借方','贷�
     名称映射.setdefault(key,set()).update(字段[key])
 名称映射['公司'] = (名称映射['公司'] | 字段['公司']) - 字段['公司编码']
 名称映射['公司编码'] = 字段['公司编码']
+名称映射['维度组合'] = 字段['维度组合']
 名称映射['期间'] = 字段['期间'] - 名称映射['月']
 名称映射['级次'].update(字段['科目级次'])
 源标记 = {'记账时间','凭证种类','业务说明','是否明细科目','科目级次','辅助核算信息'}
@@ -410,19 +413,26 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
         row.一级科目 = 文本(value('一级科目'))
         row.币种 = 文本(value('币种'))
         dim, aux_code, aux_name = 文本(value('辅助维度')),identifier('辅助编码'),文本(value('辅助名称'))
-        joined = 文本(value('合并辅助'))
+        joined = 组合原文(value,pos)
         if joined == 未列明 and not is_journal:
             dim,aux_name = 未列明,未列明
         elif joined:
-            parsed = re.split('[:：]',joined,maxsplit=1)
-            if len(parsed) != 2 or not 有值(parsed[0]):
-                raise 输入错误(f'{pos} 的合并辅助信息没有可识别的维度。')
-            dim,aux_name = parsed
-            if not 有值(aux_name) and not is_journal:
-                dim,aux_name = 未列明,未列明
-        if is_aux and not (有值(dim) and 有值(aux_name)):
-            raise 输入错误(f'{pos} 缺少核算项目类型或名称。')
-        if 有值(dim) and 有值(aux_name):
+            row.维度原文 = joined
+            parsed = 拆维度(joined,pos)
+            if is_aux or (len(parsed)==1 and not dim and (有值(aux_code) or (not is_journal and not 有值(value('级次'))))):
+                if len(parsed)!=1:
+                    raise 输入错误(f'{pos} 独立辅助明细需逐项列明金额，不能把整行金额重复分给多个维度。')
+                label,(token,name_in) = next(iter(parsed.items()))
+                if (dim and dim!=label) or (aux_code and token and aux_code!=token) or (aux_name and aux_name!=name_in):
+                    raise 输入错误(f'{pos} 合并辅助与原列冲突。')
+                dim,aux_code,aux_name = label,aux_code or token,name_in
+                if not 有值(aux_name) and not 有值(aux_code) and not is_journal:
+                    dim,aux_name = 未列明,未列明
+            else:
+                row.维度项 = parsed
+        if is_aux and not (有值(dim) and (有值(aux_name) or 有值(aux_code))):
+            raise 输入错误(f'{pos} 缺少核算项目类型或编码名称。')
+        if 有值(dim) and (有值(aux_name) or 有值(aux_code)):
             if 有值(row.银行账号) and 维度来源(dim)==5:
                 aux_code = row.银行账号
                 bank = 文本(value('银行')) or aux_name
@@ -749,19 +759,18 @@ def 余额维度选择(all_books, rules, names):
         rule = rules.get(key, rules.get(key[1]))
         if not rule:
             continue
-        title = names.get(key[1], rows[0].名称.get(4, ''))
+        title = rows[0].判断科目 or 本户(names,key) or rows[0].名称.get(4,'')
         labels = sorted({r.辅助记录[0] for r in rows})
         title = '-'.join(科目路径(key[1],title))
         # 独立余额按整套判断，只有所有明细一致才可证明某维度重复科目。
-        samples,roles = {},{}
+        objects,roles = defaultdict(set),{}
         for r in rows:
             dim,token,name = r.辅助记录
             role = 角色名(r.辅助角色.get(dim,dim))
             if roles.setdefault(dim,role)!=role:
                 raise 输入错误(f'{r.位置} 独立余额同名维度「{dim}」业务含义不同，请核实。')
-            if samples.setdefault(dim,(token,name)) != (token,name):
-                samples[dim] = ('','')
-        candidates = 选择标签(labels,title,rule,samples,roles)
+            objects[dim].add((token,name))
+        candidates = 选择标签(labels,title,rule,roles=roles,objects=objects)
         picked = rules.get(判断键(*key,candidates,roles))
         label = candidates[0] if len(candidates)==1 else None
         if picked and picked[0] in candidates:
@@ -785,7 +794,7 @@ def 整理分录(journal, extra, rules, names, chosen):
     attached = 标注配套候选(journal, extra)
     for row in journal.行:
         scope = row.编码[0],row.编码[3]
-        rule = rules.get(scope,rules[scope[1]])
+        rule = 本户(rules,scope)
         items = list(attached.get(id(row),()))
         if row.辅助记录:
             same = [item for item in items if 规范(item.辅助记录[0]) == 规范(row.辅助记录[0])]
@@ -823,7 +832,9 @@ def 整理分录(journal, extra, rules, names, chosen):
                 selected.append(item)
                 audit_rows.append(len(journal.补充核对)-1)
             if loan_rule and 角色名(row.辅助角色.get(item.辅助记录[0],item.辅助记录[0]))=='合同':
-                contract = item.辅助记录[1] or item.辅助记录[2]
+                contract = item.辅助记录[1]
+                if not 有值(contract):
+                    continue
                 if row.合同 and row.合同 != contract:
                     raise 输入错误(f'{row.位置} 对应多个借款合同，无法唯一匹配贷款行。')
                 row.合同 = contract
@@ -880,7 +891,7 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, p
     candidate_codes = {code for _,code in journal_parts}
     balance.控制合计 = 汇总((row for row in controls.values() if row.末级),4)
     for key,base in controls.items():
-        rule = rules.get(key,rules[key[1]])
+        rule = 本户(rules,key)
         base.辅助指定 = '','',''
         output.append(base)
         记录(balance,'科目汇总',base,base)
@@ -963,7 +974,7 @@ def 应用辅助(books, supplements, rules, names, precision=2):
             book.补充核对 = []
             by_kind[book.类别] = book
         if book.类别=='余额表' and '核算项目余额表' in supplements:
-            if any(row.行类型=='辅助明细' or any(有值(row.名称.get(s)) for s in (3,5,6,7,8,9)) for row in book.行):
+            if any(row.行类型=='辅助明细' or row.维度项 or any(有值(v) for pair in row.原列.values() for v in pair) or any(有值(row.名称.get(s)) for s in (3,5,6,7,8,9)) for row in book.行):
                 raise 输入错误(f'{book.文件} 已有单列的辅助对象，请按同一科目核实两份余额来源的重叠范围。')
             for row in book.行:
                 row.行类型 = '科目汇总'

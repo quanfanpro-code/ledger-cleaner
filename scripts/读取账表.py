@@ -999,7 +999,9 @@ def 分列往来(title, val, identifier, position):
     from 辅助选择 import 明确往来
     matches = ['个人' if role=='人员' else role for role in 明确往来(title)]
     if not matches:
-        matches = [role for role,words in groups if any(word in title for word in words)]
+        from 辅助选择 import 科目路径
+        root = 科目路径('',title)[0]
+        matches = [role for role,words in groups if root.startswith(words)]
     evidence = {key:(identifier(key+'编码'),文本(val(key))) for key,_ in groups}
     if any(有值(v) for v in direct):
         if len(matches) == 1:
@@ -1113,15 +1115,24 @@ def 余额方向(direction, amounts, pos):
     raise 输入错误(f'{pos} 的余额方向「{文本(direction)}」无法确认。')
 
 
+def 组合原文(val,pos):
+    raw,joined = 文本(val('维度组合')),文本(val('合并辅助'))
+    if raw and joined and raw!=joined:
+        raise 输入错误(f'{pos} 两列组合内容不同，请确认辅助来源。')
+    return raw or joined
+
+
 def 拆维度(value, pos):
     result = {}
-    for part in re.split(r'[;；](?=\s*[^;；:：]+[:：])',value):
+    for part in re.split(r'[;；|｜\r\n]+(?=\s*[^;；|｜\r\n:：]+[:：])',value):
         if not part.strip():
             continue
         pair = re.split('[:：]',part,maxsplit=1)
         if len(pair)!=2 or not pair[0].strip():
             raise 输入错误(f'{pos} 辅助维度缺少名称或分隔符。')
         label, name = (s.strip() for s in pair)
+        if re.search(r'[,，/]\s*[^,，/:：]+[:：]',name):
+            raise 输入错误(f'{pos} 辅助维度分隔不明确，请核实原文。')
         # 只拆解形如“对象编码,对象名称”的有序对，保留名称内部的标点。
         match = re.fullmatch(r'([A-Za-z0-9][A-Za-z0-9_.-]*)\s*[,，]\s*(.+)',name)
         entry = match.groups() if match else ('',name)
@@ -1354,7 +1365,7 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
             row.名称作标识 = not 有值(identifier('公司编码')) and bool(names.get(1) or (full_name and not header_code))
             row.后备标识 = bool(supplied and not header_company and not names.get(1)
                                  and not 有值(identifier('公司编码')))
-            row.维度原文 = 文本(val('维度组合'))
+            row.维度原文 = 组合原文(val,pos)
             row.维度项 = 拆维度(row.维度原文,pos)
             if blank_org and company:
                 header_fallback.append(row)
@@ -1378,7 +1389,7 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
                 row.编码 = (*row.编码[:4],row.银行账号,*row.编码[5:])
         dim = 文本(val('辅助维度'))
         aux_code, aux_name = identifier('辅助编码'), 文本(val('辅助名称'))
-        if 有值(dim) and 有值(aux_name):
+        if 有值(dim) and (有值(aux_name) or 有值(aux_code)):
             row.辅助记录 = (dim,aux_code,aux_name)
             if kind == '余额表':
                 row.行类型,row.科目级次 = '辅助明细',None
@@ -1429,7 +1440,7 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
         # 同一科目同时有汇总和辅助明细时，无辅助信息的行是原表汇总行；带其他名称段的是辅助行。
         for row in rows:
             if not row.辅助记录 and not row.行类型:
-                row.行类型 = ('辅助明细' if any(row.名称.get(s) for s in (3,5,6,7,8,9)) or any(有值(v) for pair in row.原列.values() for v in pair)
+                row.行类型 = ('辅助明细' if row.维度项 or any(row.名称.get(s) for s in (3,5,6,7,8,9)) or any(有值(v) for pair in row.原列.values() for v in pair)
                               else '科目汇总')
     if not rows:
         if controls:

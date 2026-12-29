@@ -8,7 +8,9 @@ from 读取账表 import 规范, 输入错误
 def 科目路径(code, title):
     text = str(title or '').strip()
     if code:
-        text = re.sub(r'^'+re.escape(str(code))+r'(?=[\s\\／/＞>_－-])[\s\\／/＞>_－-]+','',text)
+        text = re.sub(r'^'+re.escape(str(code))+r'(?=[\s\\／/＞>_－.．:：-])[\s\\／/＞>_－.．:：-]+','',text)
+    # 数字之间的点可能属于利率，不能拆成上下级。
+    text = re.sub(r'(?<!\d)[.．]|[.．](?!\d)|[：:]', '/', text)
     text = re.sub(r'^重分类[_－-]', '', text)
     return tuple(s.strip() for s in re.split(r'[\\／/＞>_－-]',text) if s.strip()) or ('',)
 
@@ -20,7 +22,8 @@ _同义 = {
     '项目':'业务项目 工程项目 开发项目 工程 项目编号 工程名称 楼盘',
     '课题':'研发项目 研发课题 科研课题 科研项目',
     '合同':'合同编号 合同编码 合同名称 租赁合同 借款合同 贷款合同',
-    '人员':'职工 个人 职员 员工 人员档案 员工档案 出差人员 报销人 经办人',
+    '人员':'职工 个人 职员 员工 人员档案 员工档案 出差人员 报销人',
+    '经办人':'流程经手人',
     '部门':'成本中心 组织部门 归属部门 部门档案 项目部',
     '客户':'往来客户 客户档案 购货方',
     '供应商':'供货商 往来供应商 供应商档案 供货方',
@@ -58,8 +61,13 @@ def 已知角色(row,label):
 
 
 def 明确往来(text):
-    return [role for role,words in [('客户',('客户',)),('供应商',('供应商','供货商')),
-            ('人员',('职工','职员','员工','个人'))] if any(w in text for w in words)]
+    # “客户服务”描述业务，只有独立层级才能证明往来身份。
+    return sorted({角色名(s) for s in 科目路径('',text)
+                   if 角色名(s) in ('客户','供应商','人员')})
+
+
+def 本户(table,scope):
+    return table.get(scope,table.get(scope[1]))
 
 
 def 判断键(company,code,labels,roles):
@@ -69,7 +77,7 @@ def 判断键(company,code,labels,roles):
     return (*key,extra) if extra else key
 
 
-def 选择标签(labels, title, rule, values=None, roles=None):
+def 选择标签(labels, title, rule, values=None, roles=None, objects=None):
     labels = set(labels)
     if len(labels) < 2:
         return tuple(labels)
@@ -96,19 +104,42 @@ def 选择标签(labels, title, rule, values=None, roles=None):
         if isinstance(source,str) and source.startswith(('维度:','专用格式:')):
             target=source.split(':',1)[1]
             if target in labels:
-                natural = 选择标签(labels,title,None,values,roles)
-                if len(natural)==1 and target not in natural and root.startswith(
-                        ('应收','应付','其他应收','其他应付','预收','预付','长期股权投资','股本','实收资本')):
+                natural = 选择标签(labels,title,None,values,roles,objects)
+                if len(natural)==1 and target not in natural and (
+                        明确往来(title) or root.startswith(('长期股权投资','股本','实收资本'))):
                     raise 输入错误(f'本批指定「{target}」与科目「{title}」的明确对象「{natural[0]}」冲突。')
                 return (target,)
         if source in (3,6,7,8):
             return pick({3:'部门',6:'产品 物料',7:'项目 课题',8:'往来 客户 供应商 人员'}[source])
+    # 先判断能否提供新信息。只在整组对象都重复时排除分类，避免首行决定整组。
+    paths = {规范(s) for s in path}
+    expenses = ('管理费用','销售费用','财务费用','制造费用','开发间接费用','营业费用')
+    for prefix in expenses:
+        if root.startswith(prefix) and root!=prefix:
+            paths.add(规范(root[len(prefix):]))
+    redundant = set(by.get('经办人',()))
+    for role in ('费用性质','业务性质','薪酬性质'):
+        for k in by.get(role,()):
+            pairs = (objects or {}).get(k) or [(values or {}).get(k,('',''))]
+            if all(n and 规范(n) in paths for _,n in pairs):
+                redundant.add(k)
+            elif any(规范(n) in ('其他','其它','其他费用','未分类','未指定') for _,n in pairs):
+                return pick()
+    if redundant and labels-redundant:
+        labels -= redundant
+        by = {role:[k for k in group if k in labels] for role,group in by.items() if labels.intersection(group)}
+        if len(labels)==1:
+            return tuple(labels)
+
     if root.startswith(('长期股权投资','应收股利')):
         return pick('被投资单位','往来')
     if root.startswith(('实收资本','股本','应付股利')):
         return pick('股东','往来')
     if root.startswith(('租赁负债','长期应收','长期应付','使用权资产')):
-        return pick('合同','资产 房产','往来 客户 供应商')
+        explicit = 明确往来(title)
+        if explicit:
+            return pick(' '.join(explicit),'往来')
+        return pick('合同 资产 房产 往来 客户 供应商')
     if root.startswith(('固定资产','累计折旧','无形资产','累计摊销','投资性房地产','长期待摊')):
         return pick('资产 房产 土地','合同')
     if root.startswith(('应交税费','税金及附加','营业税金','所得税费用')):
@@ -119,12 +150,14 @@ def 选择标签(labels, title, rule, values=None, roles=None):
         if '增值税' in text and '%' not in text and '％' not in text:
             return pick('税率')
         return pick('税种') if len(path)==1 else pick()
-    if root.startswith(('应付职工薪酬','职工薪酬')) or '职工薪酬' in text:
+    if root.startswith(('研发','科研')):
+        return pick('课题 人员') if '课题' in by else pick()
+    if root.startswith(('应付职工薪酬','职工薪酬')) or '职工薪酬' in path:
         if leaf.endswith(('薪酬','工资总额')):
             return pick('薪酬性质','费用性质','人员')
         return pick('人员')
     if root.startswith(('应收','应付','预收','预付','其他应收','其他应付','合同资产','合同负债','坏账准备','内部往来','往来')):
-        explicit = 明确往来(text)
+        explicit = 明确往来(title)
         if explicit:
             return pick(' '.join(explicit),'往来')
         if root.startswith(('应收账款','应收票据','预收','合同负债','合同资产')):
@@ -132,34 +165,25 @@ def 选择标签(labels, title, rule, values=None, roles=None):
         if root.startswith(('应付账款','应付票据','预付')):
             return pick('供应商','往来','人员 客户')
         return pick('客户 供应商 人员 往来 股东 被投资单位')
-    if root.startswith(('管理费用','销售费用','财务费用','制造费用','开发间接费用','营业费用')):
+    if root.startswith(expenses):
         if '利息' in text or '手续费' in text:
             return pick('贷款行 银行账户','金融机构 银行','往来')
         if '差旅' in text:
             return pick('人员','费用性质')
-        if '审计' in text or '咨询' in text:
-            return pick('供应商 往来','费用性质')
         if len(path)==1 or leaf in ('其他','其他费用','明细','费用'):
-            if values and any(规范(values[k][1]) in ('其他','其它','其他费用','未分类','未指定')
-                              for k in by.get('费用性质',())):
-                return pick()
-            return pick('费用性质','薪酬性质')
-        if values and '费用性质' in by and all(
-                规范(values.get(k,('',''))[1]) in {规范(s) for s in path} for k in by['费用性质']):
-            return pick('部门 人员 项目')
+            if all(k in roles or 规范(k) in _角色 for k in labels):
+                return pick('费用性质','薪酬性质')
         return pick()
-    if root.startswith(('研发','科研')):
-        return pick('课题','项目','费用性质')
     if root.startswith(('开发成本','开发产品','在建工程','专项应付款')):
         return pick('项目','资产 房产')
     if root.startswith(('主营业务','其他业务','营业收入','营业成本')):
-        if any(s in text for s in ('工程','建造','房产','施工')):
+        if any(s.endswith(('工程','建造','房产','施工','房产销售')) for s in path):
             return pick('项目 房产','合同')
-        if any(s in text for s in ('商品','产品','材料')):
+        if any(s.endswith(('商品','产品','材料','产品销售','商品销售','材料销售')) for s in path):
             return pick('产品 物料')
-        if '租赁' in text:
+        if any(s.endswith(('租赁','租赁收入','租赁成本')) for s in path):
             return pick('房产 资产','合同')
-        if '业务性质' in by and not by.keys() & {'项目','产品','物料','客户','客商','往来','合同'}:
+        if len(path)==1 and set(by) <= {'业务性质','部门'}:
             return pick('业务性质')
         return pick()
     if root.startswith(('生产成本','辅助生产成本')):

@@ -210,6 +210,13 @@ def 主辅助异常核查(snapshots, 维度来源):
             shown_an = '' if (_是缺项名称(an) and an not in 原名称集) else an
             actual_has = bool(ac or shown_an)
             expected = 期望主辅助(dims, rule, 维度来源, r.get('行类型', ''))
+            if expected and expected[2]=='银行账号' and len(dims.get('银行',()))==1:
+                number = expected[0] or expected[1]
+                bank = dims['银行'][0][1]
+                if bank and number:
+                    from 读取账表 import 规范
+                    shown = bank if 规范(bank).endswith(规范(number)) else f'{bank} {number}'
+                    expected = number,shown,'银行账号'
             if r.get('本金贷款行'):
                 expected = (*r['本金贷款行'],'贷款银行')
             if expected is None and 直取银行:

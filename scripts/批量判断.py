@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from 读取账表 import 输入错误, 有值, 规范
 from 接入专用格式 import 余额维度选择
-from 辅助选择 import 选择标签, 角色名, 科目路径, 判断键
+from 辅助选择 import 选择标签, 角色名, 科目路径, 判断键, 本户
 
 
 def 输入指纹(paths):
@@ -36,6 +36,9 @@ def 自带候选(row):
         return result
     result = {k:v for k,v in (getattr(row,'原列',None) or {}).items()
               if k not in ('合同编码','辅助记录')}
+    if '合同编码' in getattr(row,'原列',{}) and (getattr(row,'判断科目','') or row.名称.get(4,'')).startswith(
+            ('租赁负债','使用权资产','长期应收','长期应付','合同资产','合同负债')):
+        result['合同'] = row.原列['合同编码']
     def 合并(label,pair):
         before = result.get(label,('',''))
         if any(_有效对(x) and _有效对(y) and 规范(x)!=规范(y) for x,y in zip(before,pair)):
@@ -61,9 +64,14 @@ def 合同标识(row):
     ids = {row.合同} if 有值(row.合同) else set()
     if row.原始组合 and '合同' in row.名称.get(7,'') and 有值(row.编码[6]) and row.编码[6]!='9999':
         ids.add(row.编码[6])
-    for k,v in 候选列(row).items():
+    pairs = list(候选列(row).items())
+    pairs.extend((k,(c,n)) for k,c,n,_ in getattr(row,'配套证据',()))
+    for k,v in pairs:
         if 角色名(row.辅助角色.get(k,k))=='合同' and _有效对(v):
-            ids.add(v[0] if 有值(v[0]) else v[1])
+            if 有值(v[0]):
+                ids.add(v[0])
+            elif k in ('合同编号','合同编码') and 有值(v[1]):
+                ids.add(v[1])
     if len(ids)>1:
         raise 输入错误(f'{row.位置} 借款合同不唯一。')
     return next(iter(ids),'')
@@ -82,6 +90,8 @@ def _十段配对(row, source):
 
 
 def 行候选(row, rule, title):
+    if getattr(row,'本金匹配',None):
+        return ()
     items = 候选列(row)
     valued = {k:v for k,v in items.items() if k and _有效对(v)}
     if '银行账号' in valued:
@@ -89,15 +99,18 @@ def 行候选(row, rule, title):
     if getattr(row,'原始组合','') and _十段配对(row,rule[1] if rule else None):
         return ()
     title = getattr(row,'判断科目',None) or '-'.join(科目路径(row.编码[3],title))
-    return 选择标签(valued,title,rule,valued,getattr(row,'辅助角色',None))
+    objects = defaultdict(set)
+    for label,c,n,_ in getattr(row,'配套证据',()):
+        objects[label].add((c,n))
+    return 选择标签(valued,title,rule,valued,getattr(row,'辅助角色',None),objects)
 
 
 def 行有效规则(row, rules):
     company,code = row.编码[0],row.编码[3]
-    if row.行类型 == '待核辅助' or (company,code) in rules:
+    if row.行类型 == '待核辅助':
         return None
     title = row.名称.get(4,'')
-    cands = 行候选(row,rules.get(code),title)
+    cands = 行候选(row,本户(rules,(company,code)),title)
     if not cands:
         return None
     return 行规则(row,rules,title,cands)
@@ -105,7 +118,7 @@ def 行有效规则(row, rules):
 
 def 行规则(row, rules, title, cands=None):
     company,code = row.编码[0],row.编码[3]
-    rule = rules.get(code)
+    rule = 本户(rules,(company,code))
     if cands is None:
         cands = 行候选(row,rule,title)
     if not cands:
@@ -113,7 +126,12 @@ def 行规则(row, rules, title, cands=None):
     if len(cands)==1:
         label = cands[0]
         return label,'维度:'+label,'本行实取'
-    return rules.get(判断键(company,code,cands,getattr(row,'辅助角色',{})),(rule[0] if rule else '待判断','维度待核','本行多候选待交接'))
+    decision = rules.get(判断键(company,code,cands,getattr(row,'辅助角色',{})))
+    if not decision:
+        return (rule[0] if rule else '待判断','维度待核','本行多候选待交接')
+    if len(decision)==4 and isinstance(decision[2],dict):
+        return decision[2].get(getattr(row,'判断序号',''),decision)
+    return decision
 
 
 def _事项键(item):
@@ -130,7 +148,7 @@ def _证据明细(rows, precision):
             {'表种':book.类别,'期间':period,'总行数':0,'多候选行数':0,'维度':{}})
         stats['总行数'] += 1
         stats.setdefault('明细摘要',hashlib.sha256()).update(json.dumps(
-            [候选列(row),getattr(row,'辅助角色',{}),row.金额,row.摘要,row.合同,getattr(row,'配套证据',())],
+            [候选列(row),getattr(row,'辅助角色',{}),row.金额,row.摘要,row.合同,row.判断科目,row.日期,row.凭证,row.行号,getattr(row,'配套证据',())],
             sort_keys=True,ensure_ascii=False,default=str).encode('utf-8'))
         hits = 0
         for label,pair in 候选列(row).items():
@@ -139,14 +157,19 @@ def _证据明细(rows, precision):
             hits += 1
             rec = stats['维度'].setdefault(label,{'行数':0,'借方':0,'贷方':0,
                      '样例':list(pair),'位置':str(row.位置)})
-            objects = [(c,n) for k,c,n,_ in getattr(row,'配套证据',()) if k==label]
+            parts = [(c,n,amount) for k,c,n,amount in getattr(row,'配套证据',()) if k==label]
+            objects = [(c,n) for c,n,_ in parts]
             for obj in objects or [tuple(pair)]:
                 rec.setdefault('对象',set()).add(obj)
                 if len(rec.setdefault('示例',[])) < 4 and list(obj) not in rec['示例']:
                     rec['示例'].append(list(obj))
             rec['角色'] = 角色名(getattr(row,'辅助角色',{}).get(label) or label)
             rec['行数'] += 1
-            debit,credit = row.金额 if len(row.金额)==2 else row.金额[1:3]
+            amount = tuple(map(sum,zip(*(v for _,_,v in parts)))) if parts else row.金额
+            debit,credit = amount if len(amount)==2 else amount[1:3]
+            if len(row.金额)==2:
+                for side,v in zip(('对应分录借方','对应分录贷方'),row.金额):
+                    rec[side] = rec.get(side,0)+v
             rec['借方'] += debit
             rec['贷方'] += credit
         stats['多候选行数'] += hits>1
@@ -155,7 +178,12 @@ def _证据明细(rows, precision):
         for rec in stats['维度'].values():
             rec['对象数'] = len(rec.pop('对象'))
             rec['覆盖率'] = f"{rec['行数']/stats['总行数']:.2%}"
-            for side in ('借方','贷方'):
+            if '对应分录借方' in rec:
+                for side in ('借方','贷方'):
+                    rec['未覆盖'+side] = rec['对应分录'+side]-rec[side]
+            for side in ('借方','贷方','对应分录借方','对应分录贷方','未覆盖借方','未覆盖贷方'):
+                if side not in rec:
+                    continue
                 value = rec[side]
                 whole,part = divmod(abs(value),10**precision)
                 rec[side] = ('-' if value<0 else '')+str(whole)+(f'.{part:0{precision}d}' if precision else '')
@@ -169,22 +197,28 @@ def 汇集疑点(books, rules, names, precision):
             continue
         for row in book.行:
             key = row.编码[0],row.编码[3]
-            if (key[1] not in rules or row.行类型 == '科目汇总'
+            if (not 本户(rules,key) or (row.行类型 == '科目汇总' and not (row.末级 and (row.维度项 or row.原列)))
                     or (row.行类型 == '辅助明细' and row.辅助记录 and book.补充核对 is not None)):
                 continue
-            if key in rules:
-                continue
-            cands = 行候选(row,rules[key[1]],names[key[1]])
+            cands = 行候选(row,本户(rules,key),本户(names,key))
             if len(cands)>1:
                 grouped[判断键(*key,cands,row.辅助角色)].append((book,row))
     items = []
     for key,rows in sorted(grouped.items()):
         company,code,cands = key[:3]
-        title,source = rules[code][:2]
-        items.append({'编号':len(items)+1,'公司':company,'科目编码':code,'科目名称':names[code],
+        title,source = 本户(rules,(company,code))[:2]
+        details = []
+        for book,row in rows:
+            if book.类别!='序时账':
+                continue
+            row.判断序号 = str(len(details)+1)
+            details.append({'序号':row.判断序号,'位置':str(row.位置),'凭证':row.凭证,
+                            '期间':row.期间,'摘要':row.摘要,'候选':候选列(row),
+                            '配套对象':[(k,c,n) for k,c,n,_ in getattr(row,'配套证据',())]})
+        items.append({'编号':len(items)+1,'公司':company,'科目编码':code,'科目名称':本户(names,(company,code)),
                       '已有规则':title if source!='维度待核' else None,
                       '可选':list(cands),'候选元组':list(cands),
-                       '角色':dict(key[3]) if len(key)>3 else {},'证据':_证据明细(rows,precision)})
+                       '分录':details,'角色':dict(key[3]) if len(key)>3 else {},'证据':_证据明细(rows,precision)})
     balance_books = [b for b in books if b.类别 in ('余额表','核算项目余额表') and b.补充核对 is not None]
     balance_rows = defaultdict(list)
     for book in balance_books:
@@ -195,8 +229,8 @@ def 汇集疑点(books, rules, names, precision):
         if label is not None or len(candidates) < 2:
             continue
         rows = balance_rows[company,code]
-        rule = rules.get((company,code),rules[code])
-        items.append({'编号':len(items)+1,'公司':company,'科目编码':code,'科目名称':names.get(code,code),
+        rule = 本户(rules,(company,code))
+        items.append({'编号':len(items)+1,'公司':company,'科目编码':code,'科目名称':本户(names,(company,code)) or code,
                       '已有规则':rule[0] if rule[1] != '维度待核' else None,
                       '可选':list(candidates),'候选元组':list(candidates),
                        '角色':{k:v for _,r in rows for k,v in r.辅助角色.items() if k in candidates},
@@ -254,32 +288,56 @@ def 交接(directory, seconds, items, rules, paths, fingerprint, review):
         raise 输入错误('判断编号与待判断事项不一致。')
     for item in items:
         num = str(item['编号'])
-        answer = choices[num]
-        if not isinstance(answer,dict):
+        rules[_事项键(item)] = 解析答复(item,choices[num],review)
+    return monotonic()-start
+
+
+def 解析答复(item,answer,review):
+    num = item['编号']
+    def 单项(part):
+        if not isinstance(part,dict):
             raise 输入错误(f'第 {num} 项判断格式不正确。')
-        label,reason = answer.get('维度'),answer.get('依据')
+        label,reason = part.get('维度'),part.get('依据')
         if not isinstance(reason,str) or not reason.strip() or len(reason)>500:
             raise 输入错误(f'第 {num} 项应说明判断依据，最多 500 字。')
         if label not in item['可选'] and not (review and label==''):
             raise 输入错误(f'第 {num} 项只能使用本项可选维度。')
-        origin = answer.get('来源','Agent')
+        origin = part.get('来源','Agent')
         if origin not in ('Agent','用户确认'):
             raise 输入错误(f'第 {num} 项来源应为 Agent 或用户确认。')
         basis = (item['已有规则'] or '无既定类别')+'，'+origin+'判断，'+reason.strip()
-        rules[_事项键(item)] = (label or '待判断','维度:'+label if label else '维度待核',basis)
-    return monotonic()-start
+        return label or '待判断','维度:'+label if label else '维度待核',basis
+
+    default = 单项(answer)
+    extra = answer.get('逐笔',{})
+    details = {x['序号']:x for x in item.get('分录',())}
+    if not isinstance(extra,dict) or not extra.keys() <= details.keys():
+        raise 输入错误(f'第 {num} 项逐笔选择只能使用本组分录序号。')
+    if not extra:
+        return default
+    choices = {k:单项(v) for k,v in extra.items()}
+    return default[0],default[1],choices,default[2]
 
 
 def 规则明细(rules,names):
-    scoped = {key[1] for key in rules if isinstance(key,tuple)}
-    for code in sorted(names):
-        if code not in scoped:
-            r = rules[code]
-            yield code,names[code],r[0],r[-1],None
-    for key in sorted(k for k in rules if isinstance(k,tuple)):
-        company,code = key[0],key[1]
+    decisions = [k for k in rules if isinstance(k,tuple) and len(k)>2]
+    chosen = {k[:2] for k in decisions}
+    decided_codes = {k[1] for k in decisions}
+    for key in sorted(names):
+        company,code = key if isinstance(key,tuple) else (None,key)
+        if key in chosen or (company is None and code in decided_codes):
+            continue
         r = rules[key]
-        yield code,names.get(code,code),r[0],r[-1],company
+        yield code,names[key],r[0],r[-1],company
+    for key in sorted(decisions):
+        company,code = key[:2]
+        r = rules[key]
+        name = 本户(names,key[:2]) or code
+        yield code,name,r[0],r[-1],company
+        if len(r)==4 and isinstance(r[2],dict):
+            for num,chosen in r[2].items():
+                yield code,name,chosen[0],f'本组分录 {num}，'+chosen[-1],company
+
 
 def 写资料(directory, name, data):
     directory.mkdir(parents=True,exist_ok=True)
@@ -330,7 +388,7 @@ def 保存版式(books, layouts):
 
 def 判断条件(item):
     # 样例位置包含可变的文件名。核对完整内容和口径，换文件名不影响判断。
-    evidence = ['业务角色-v2',[(e['表种'],e['期间'],e['总行数'],e['明细摘要']) for e in item['证据']]]
+    evidence = ['业务角色-v3',[(e['表种'],e['期间'],e['总行数'],e['明细摘要']) for e in item['证据']]]
     result = {k:item[k] for k in ('公司','科目编码','科目名称','已有规则','可选')} | {
         '原维度':sorted({label for e in item['证据'] for label in e['维度']}),
         '证据指纹':hashlib.sha256(json.dumps(evidence,ensure_ascii=False,
@@ -352,7 +410,18 @@ def 复用判断(items, prior, rules):
             pending.append(item)
         else:
             label = old['选择']
-            rules[key] = (label,'维度:'+label,'复用已验证判断，'+old['依据'].removeprefix('复用已验证判断，'))
+            basis = '复用已验证判断，'+old['依据'].removeprefix('复用已验证判断，')
+            if '逐笔' in old:
+                extra = old['逐笔']
+                valid = {r['序号'] for r in item.get('分录',())}
+                if (not isinstance(extra,dict) or not extra.keys() <= valid
+                        or any(not isinstance(v,(list,tuple)) or len(v)!=3 or v[0] not in item['可选']
+                               or v[1]!='维度:'+v[0] or not isinstance(v[2],str) or not v[2].strip() for v in extra.values())):
+                    pending.append(item)
+                    continue
+                rules[key] = (label,'维度:'+label,extra,basis)
+            else:
+                rules[key] = (label,'维度:'+label,basis)
     return pending
 
 
@@ -360,5 +429,8 @@ def 已验证方案(templates,items,rules):
     selected = []
     for item in items:
         rule = rules.get(_事项键(item)) or rules[item['公司'],item['科目编码']]
-        selected.append(判断条件(item) | {'选择':rule[0],'依据':rule[-1]})
+        entry = 判断条件(item) | {'选择':rule[0],'依据':rule[-1]}
+        if len(rule)==4 and isinstance(rule[2],dict):
+            entry['逐笔'] = rule[2]
+        selected.append(entry)
     return {'版本':1,'原表':templates,'判断':selected}
