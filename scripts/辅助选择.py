@@ -123,6 +123,7 @@ def 选科目(rows, title, previous=None):
     # 同一表内两个独立字段可能同义，不能随本行缺值互换。不同表仅对齐无歧义的同义字段。
     from 批量判断 import 候选列, _有效对
     counts = defaultdict(Counter)
+    余额有数 = set()
     labels = defaultdict(lambda:defaultdict(set))
     seen = set()
     for kind,row in rows:
@@ -130,7 +131,7 @@ def 选科目(rows, title, previous=None):
             continue
         side = 0 if kind=='序时账' else 1
         for label,pair in 候选列(row).items():
-            if not _有效对(pair):
+            if not _有效对(pair) or label=='未列明辅助项目':
                 continue
             role = 列义(row.辅助角色.get(label,label),k,title,bool(row.原始组合))
             pos = row.位置
@@ -140,21 +141,32 @@ def 选科目(rows, title, previous=None):
             seen.add(key)
             labels[role][side].add(label)
             counts[role,label][side]+=1
+            if side and any(row.金额):
+                余额有数.add((role,label))
     options = []
     for role,by_side in labels.items():
         joint = all(len(group)==1 for group in by_side.values())
         for label in sorted(set.union(*by_side.values())):
             mapping = {i:next(iter(group)) for i,group in by_side.items()} if joint else {i:label for i,group in by_side.items() if label in group}
             nj,nb = (counts[role,mapping.get(i)][i] for i in (0,1))
-            rank = order.index(role) if role in order else len(order)+(role=='部门')
+            if role in ('现金流量表主表项目','现金流量表补充资料'):
+                rank,why = len(order)+3,'现金流分类兜底'
+            elif role=='部门':
+                rank,why = len(order)+2,'部门兜底'
+            elif role in order:
+                rank = order.index(role)
+                why = f'科目优先级第{rank+1}位'
+            elif (role,mapping.get(1)) in 余额有数:
+                rank,why = len(order),'双表共有' if nj else '余额表有值'
+            else:
+                rank,why = len(order)+1,'有效行数'
             display = role if len(set(mapping.values()))>1 else label
-            options.append(((rank,-nj,-nb,display!=previous,role,display),mapping))
+            options.append(((rank,-nj,-nb,display!=previous,role,display),mapping,why))
             if joint:
                 break
     if not options:
         return ('','无辅助',{},'原表无有效辅助')
-    (rank,j,b,_,role,label),mapping = min(options,key=lambda x:x[0])
-    why = f'科目优先级第{rank+1}位' if rank<len(order) else ('仅部门有值' if role=='部门' else '有效行数')
+    (_,j,b,_,_,label),mapping,why = min(options,key=lambda x:x[0])
     return (label,'维度:'+label,mapping,f'{why}，序时账{-j}行，余额表{-b}行')
 
 def 明确往来(title):

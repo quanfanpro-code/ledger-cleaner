@@ -10,7 +10,6 @@ from openpyxl import Workbook, load_workbook
 
 
 入口 = Path(__file__).resolve().parents[1] / 'scripts' / '清洗账表.py'
-解释器 = Path(r'C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe')
 
 
 class 验收三处(unittest.TestCase):
@@ -50,7 +49,7 @@ class 验收三处(unittest.TestCase):
     def 跑(self, files, plan, *extra):
         if isinstance(files, (str, Path)):
             files = [files]
-        program = str(解释器 if 解释器.is_file() else sys.executable)
+        program = sys.executable
         return subprocess.run(
             [program, str(入口), '--输入', *map(str, files),
              '--输出目录', str(self.目录), '--版式方案', str(plan), *extra],

@@ -109,11 +109,11 @@
 
 ## 调研摘要与来源
 
-- `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\读取账表.py`：现有本期、累计列核对和跨年门禁。
-- `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\清洗账表.py`：现有金额内部表示、核对工作簿、单年异常留痕及分户回读。
-- `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\接入鼎信诺.py`：现有父子、辅助核算的净额与毛额计算。
-- `C:\Users\27651\.workbuddy\skills\ledger-cleaner\tests\验证验收三处.py`：单年异常保留原金额、跨年差异停止等既有验收行为。
-- `C:\Users\27651\.workbuddy\skills\ledger-cleanse\SKILL.md` 及其 `references\cleaning-rules.md`：期间形态、净额与毛额、只导末级和脏数据规则来源。
+- `scripts\读取账表.py`：现有本期、累计列核对和跨年门禁。
+- `scripts\清洗账表.py`：现有金额内部表示、核对工作簿、单年异常留痕及分户回读。
+- `scripts\接入鼎信诺.py`：现有父子、辅助核算的净额与毛额计算。
+- `tests\验证验收三处.py`：单年异常保留原金额、跨年差异停止等既有验收行为。
+- `..\ledger-cleanse\SKILL.md` 及其 `references\cleaning-rules.md`：期间形态、净额与毛额、只导末级和脏数据规则来源。
 - 本机既有验证：`ledger-cleaner` 的 109 项单元测试及账套早查专项通过；`ledger-cleanse` 自带自测通过，但额外合成边界数据已复现六处实现缺陷，故不直接复用其算法代码。
 - 本轮无需要联网核验的外部事实。
 

@@ -12,9 +12,9 @@ from openpyxl.utils.datetime import WINDOWS_EPOCH
 from openpyxl.utils.cell import get_column_letter
 
 from 读取账表 import (
-    位置, 展开表头, 表头指纹, 年度优先, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头单位, 表头年度, 确认报表期间, 解析科目级次,
+    位置, 展开表头, 年度优先, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头单位, 表头年度, 确认报表期间, 解析科目级次,
     行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 分列数据, 余额方向, 核实分录日期, 会计年月, 累计标签, _列说明,
-    金额文字, 记下确认维度, 拆维度, 组合原文, 核对跨年发生额, 记录发生额, 期间跨年, 待查公式列,
+    金额文字, 记下确认维度, 拆维度, 组合原文, 核对跨年发生额, 记录发生额, 期间跨年, 待查公式列, 分录年度,
 )
 
 
@@ -56,6 +56,8 @@ for key in ('日期','凭证号','凭证类型','行号','摘要','借方','贷�
     名称映射.setdefault(key,set()).update(字段[key])
 名称映射['公司'] = (名称映射['公司'] | 字段['公司']) - 字段['公司编码']
 名称映射['公司编码'] = 字段['公司编码']
+名称映射['账簿名称'] = 字段['账簿名称']
+名称映射['年度'] = 字段['年度']
 名称映射['维度组合'] = 字段['维度组合']
 名称映射['期间'] = 字段['期间'] - 名称映射['月']
 名称映射['级次'].update(字段['科目级次'])
@@ -448,15 +450,17 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
             row.凭证 = identifier('凭证号')
             row.行号 = identifier('行号')
             row.摘要 = 文本(value('摘要'))
-            year,month = identifier('年'),identifier('月')
-            row.年份 = year or str(row.日期.year)
+            year,month = identifier('年') or identifier('年度'),identifier('月')
+            row.年份 = year or 分录年度(period,row.日期)
+            row.期间取自日期 = not (文本(value('期间')) or month)
             row.期间 = 文本(value('期间')) or 会计年月(month,row.年份) or row.日期.strftime('%Y-%m')
             if not 有值(row.凭证):
                 raise 输入错误(f'{pos} 的凭证号为空。')
             period_value = 会计年月(row.期间,row.年份) or row.日期.strftime('%Y-%m')
-            for field,observed,expected in [('年',year,int(period_value[:4])),('月',month,int(period_value[5:]))]:
-                if observed and (not observed.isdecimal() or int(observed) != expected):
-                    raise 输入错误(f'{pos} 会计{field}与分录期间不同，请确认所属期间。')
+            if year and year!=period_value[:4]:
+                raise 输入错误(f'{pos} 会计年与分录期间不同，请确认所属期间。')
+            if month and 会计年月(month,row.年份)!=period_value:
+                raise 输入错误(f'{pos} 会计月与分录期间不同，请确认所属期间。')
         else:
             row.借贷方向,row.金额 = 余额方向(value('方向'),signed,pos)
             leaf = 规范(value('末级'))
@@ -469,8 +473,8 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
                 row.一级编码, row.一级科目 = code, name
             if row.行类型 != '待核辅助':
                 row.行类型 = '辅助明细' if row.辅助记录 else '科目汇总'
-            row.期间 = 文本(value('期间')) or identifier('年')
             row.年份 = period[:4] if period and period[:4] == period[8:12] else identifier('年')
+            row.期间 = 文本(value('期间')) or 会计年月(identifier('月'),row.年份) or identifier('年')
         记下确认维度(row, layout or {}, identifier, value)
         if not is_journal and (发生额 or 期间跨年(period or period_hint)):
             记录发生额(发生额样本, row, code, row.金额, [cell.value for cell in cells], 发生额, pos, precision)
@@ -485,7 +489,7 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
     book = 表(kind,path.name,title,end,columns,result,totals,period,warnings,method,[],len(result),标注年度=表头年度(tops),列依据=列依据,年初累计=年初累计)
     book.发生额样本 = 发生额样本
     book.发生额分组 = 发生额
-    book.表头指纹 = 表头指纹(grid)
+    book.记录表头(grid)
     book.补公司全称(header_code,full_name)
     return book
 

@@ -8,16 +8,16 @@
 
 **Tech Stack:** Windows、Git Bash、本机 Python 3.14.10、openpyxl 3.1.5、XlsxWriter 3.3.5、xlrd 2.0.2、unittest。
 
-**Spec:** `C:\Users\27651\.workbuddy\skills\ledger-cleaner\docs\superpowers\specs\2026-12-11-period-form-and-reconciliation-design.md`
+**Spec:** `docs\superpowers\specs\2026-12-11-period-form-and-reconciliation-design.md`
 
-**Requirement:** `C:\Users\27651\.workbuddy\skills\ledger-cleaner\docs\requirements\2026-12-11-period-form-and-reconciliation-requirement.md`
+**Requirement:** `docs\requirements\2026-12-11-period-form-and-reconciliation-requirement.md`
 
 ## Global Constraints
 
-- 项目目录：`C:\Users\27651\.workbuddy\skills\ledger-cleaner`。用户交给 Cursor 的提示应明确允许创建隔离工作区；实际执行路径以 Cursor 返回为准。
-- Python 只能使用 `C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe`，Git Bash 路径为 `/c/Users/27651/AppData/Local/Programs/Python/Python314/python.exe`。
+- 项目目录：`.`。用户交给 Cursor 的提示应明确允许创建隔离工作区；实际执行路径以 Cursor 返回为准。
+- Python 只能使用 `本机 Python 3.14`，Git Bash 路径为 `${LOCALAPPDATA}/Programs/Python/Python314/python.exe`。
 - 不新增依赖，不读取或修改 `ledger-cleanse`，不直接复用其算法代码。
-- 每次修改已有文件前，先备份到 `C:\Users\27651\BackUp\ledger-cleaner_年月日_时分秒\`，保留相对目录并用 `cmp` 校验；同一文件的全部修改串行完成。
+- 每次修改已有文件前，先备份到 `备份目录\ledger-cleaner_年月日_时分秒\`，保留相对目录并用 `cmp` 校验；同一文件的全部修改串行完成。
 - 不提交、不推送、不合并、不删除分支或工作区，不安装依赖。Git 交付由 Kimi 在第五阶段复核后处理。
 - 不改变默认 13 列序时账、11 列余额表的列序和内容，不改变原编码、原级次、原金额及辅助核算证据。
 - 不自动倒算年初，不将损益年初置零，不做完整截止月互证、改编码、补层级、试算平衡或脏数据自动处理。
@@ -28,7 +28,7 @@
 以下命令均假定当前目录为实际项目工作区，Python 变量先设置为：
 
 ```bash
-PY="/c/Users/27651/AppData/Local/Programs/Python/Python314/python.exe"
+PY="${LOCALAPPDATA}/Programs/Python/Python314/python.exe"
 export PYTHONDONTWRITEBYTECODE=1
 ```
 
@@ -37,8 +37,8 @@ export PYTHONDONTWRITEBYTECODE=1
 ### Task 1: 共享期初形态纯判别函数
 
 **Files:**
-- Modify: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\读取账表.py`，在 `记录发生额` 后增加函数。
-- Create: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\tests\验证期初形态.py`
+- Modify: `scripts\读取账表.py`，在 `记录发生额` 后增加函数。
+- Create: `tests\验证期初形态.py`
 
 **Interfaces:**
 - Consumes: 现有 `行`、`记录发生额` 样本、`行会计期间`、`_金额文本`。
@@ -247,10 +247,10 @@ def 判别期初形态(rows, samples, 发生额, period='', precision=2):
 ### Task 2: 两条读取入口保存样本并在主流程统一判别
 
 **Files:**
-- Modify: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\读取账表.py`
-- Modify: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\接入鼎信诺.py`
-- Modify: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\清洗账表.py`
-- Test: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\tests\验证期初形态.py`
+- Modify: `scripts\读取账表.py`
+- Modify: `scripts\接入鼎信诺.py`
+- Modify: `scripts\清洗账表.py`
+- Test: `tests\验证期初形态.py`
 
 **Interfaces:**
 - `表` 末尾新增 `发生额样本: list = field(default_factory=list)`、`发生额分组: dict | None = None`、`期初核对: list = field(default_factory=list)`。
@@ -453,8 +453,8 @@ for company, effective, shape, total, annual, current, missing, evidence in book
 ### Task 3: 现有核对页、预检与回读
 
 **Files:**
-- Modify: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\清洗账表.py`
-- Test: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\tests\验证期初形态.py`
+- Modify: `scripts\清洗账表.py`
+- Test: `tests\验证期初形态.py`
 
 **Interfaces:**
 - `读表结果` 保留原七列，追加 `公司/期间`、`期初形态`、`判别依据`。
@@ -547,10 +547,10 @@ for b in sources:
 ### Task 4: 父子、辅助核算差异证据
 
 **Files:**
-- Modify: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\读取账表.py`
-- Modify: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\接入鼎信诺.py`
-- Modify: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\清洗账表.py`
-- Test: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\tests\验证期初形态.py`
+- Modify: `scripts\读取账表.py`
+- Modify: `scripts\接入鼎信诺.py`
+- Modify: `scripts\清洗账表.py`
+- Test: `tests\验证期初形态.py`
 
 **Interfaces:**
 - 新增 `净额毛额差额说明(原金额, 核对金额, precision) -> str`。
@@ -660,10 +660,10 @@ book.警示.append((subtotals[key].位置, '辅助金额未覆盖科目',
 ### Task 5: 文档原文与全量验证
 
 **Files:**
-- Modify: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\SKILL.md`
-- Modify: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\references\运行参数.md`
-- Modify: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\readme.md`
-- Verify: `C:\Users\27651\.workbuddy\skills\ledger-cleaner\CONTEXT.md` 已由 Kimi 更新，Cursor 不改。
+- Modify: `SKILL.md`
+- Modify: `references\运行参数.md`
+- Modify: `readme.md`
+- Verify: `CONTEXT.md` 已由 Kimi 更新，Cursor 不改。
 
 - [ ] **Step 1: 在 `SKILL.md` 的“取值与金额”中加入以下规则**
 

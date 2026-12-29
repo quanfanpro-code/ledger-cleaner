@@ -14,9 +14,9 @@
 
 - 不针对拓维、固定列字母、固定表头叫法或样表写死。
 - 关键词和别名不得再被正式入口用来选列。
-- 修改已有文件前已备份到 `C:\Users\27651\BackUp\ledger-cleaner_20261209_111248`。
+- 修改已有文件前已备份到 `备份目录\ledger-cleaner_20261209_111248`。
 - 本轮不提交、不推送。
-- 解释器使用 `C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe`。
+- 解释器使用 `本机 Python 3.14`。
 
 ---
 

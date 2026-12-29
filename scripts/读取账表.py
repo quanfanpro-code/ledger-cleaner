@@ -50,6 +50,7 @@ def 有值(value):
     '年度': '会计年度|财务年度|fiscal year',
     '公司': '公司段|公司名称|记账公司|公司|核算组织|核算组织名称|核算主体|会计主体|账套名称|company description|company name',
     '公司编码': '公司编码|公司编号|公司代码|账套编码|账套编号|核算组织编码|核算组织编号|会计主体编号|会计主体编码|核算主体编码|ledger code|company code',
+    '账簿名称': '账簿名称|账簿|账簿名',
     '维度组合': '核算维度|辅助核算组合|辅助维度组合|核算维度组合',
     '辅助维度': '核算维度类型|核算维度类型名称|辅助核算类型|辅助核算类型名称|辅助维度类型',
     '辅助名称': '核算维度名称|辅助核算名称',
@@ -159,6 +160,8 @@ class 行:
     辅助角色: dict = field(default_factory=dict)
     判断科目: str = ''
     合计原文: str = ''
+    账簿名称: str = ''
+    期间取自日期: bool = False
 
     def 原辅助记录(self):
         dim,code,name = self.辅助记录
@@ -191,6 +194,29 @@ class 表:
     原始余额行: tuple = ()
     表头指纹: str = ""
     年初累计: bool = False
+    账簿名称: str = ''
+    已选发生额: str = ''
+
+    def 记录表头(self,grid):
+        self.表头指纹 = 表头指纹(grid)
+        titles = {m[1].strip() for row in grid for v in row
+                  if (m:=re.fullmatch(r'账簿(?:名称|名)?\s*[:：]\s*([^;；\n]+)',文本(v)))}
+        if len(titles)==1:
+            self.账簿名称 = titles.pop()
+        if self.类别!='余额表':
+            return
+        group = _已选组名(self.字段,self.发生额分组)
+        if self.年初累计 or group=='累计':
+            self.已选发生额 = '年度累计'
+        elif group=='本期':
+            self.已选发生额 = '本期发生'
+        else:
+            labels = [''.join(规范(r[i]) for r in grid[-5:] if i<len(r)) for i in
+                      (self.字段['借方'],self.字段['贷方'])]
+            if all(re.search('本期|本月|当期|当月',s) for s in labels):
+                self.已选发生额 = '本期发生'
+            elif all(re.search('本年|年度累计|年累计|全年|年初至今|yeartodate|ytd',s) for s in labels):
+                self.已选发生额 = '年度累计'
 
     def 补公司全称(self,code,name):
         if not name:
@@ -650,7 +676,7 @@ def 年度优先(grid, columns, period, position):
 
 def 期间跨年(period):
     text = str(period or '')
-    match = re.fullmatch(r'((?:19|20)\d{2})-\d{2}~((?:19|20)\d{2})-\d{2}', text)
+    match = re.fullmatch(r'((?:19|20)\d{2})-[^~]+~((?:19|20)\d{2})-[^~]+', text)
     if match:
         return match[1] != match[2]
     return 跨年期间(text)
@@ -1082,15 +1108,20 @@ def 表头年度(text):
     return tuple(sorted({v for pair in labels for v in pair if v}))
 
 
+期号 = r'(?:0[1-9]|[1-9]\d|AA)'
+期间格式 = re.compile(rf'\d{{4}}-{期号}~\d{{4}}-{期号}')
+
+
 def 会计年月(period,year=''):
+    period = 文本(period).upper()
     date_prefix = re.match(r'^((?:19|20)\d{2})[-/.](\d{1,2})[-/.]\d{1,2}(?:\s|$)',period)
     if date_prefix and 1 <= int(date_prefix[2]) <= 12:
         return f'{date_prefix[1]}-{int(date_prefix[2]):02d}'
-    match = re.fullmatch(r'(?:(19\d{2}|20\d{2})(?:年|[-/.])?)?(\d{1,2})(?:期|月)?(?:\s*[（(]调整[）)])?',period)
-    if match and 1 <= int(match[2]) <= 99:
+    match = re.fullmatch(r'(?:(19\d{2}|20\d{2})(?:年|[-/.])?)?第?(\d{1,2}|AA|年末调整)(?:期|月)?(?:\s*[（(]调整[）)])?',period)
+    if match and match[2] not in ('0','00'):
         y = match[1] or year
         if re.fullmatch(r'(?:19|20)\d{2}',y):
-            return f'{y}-{int(match[2]):02d}'
+            return f'{y}-{match[2].zfill(2)}'
     return ''
 
 
@@ -1106,6 +1137,14 @@ def 行会计期间(row):
 
 
 def 表头期间(top_text):
+    token = r'(?:19|20)\d{2}(?:年|[-/.])?\s*第?(?:\d{1,2}|AA)(?:期|月)?(?!\d)'
+    span = re.search(rf'({token})\s*(?:至|到|[~～]|[;；,，\s]+\s*(?:结束|截止)期间\s*[:：])\s*({token})',top_text)
+    if span:
+        a,b = (会计年月(re.sub(r'\s+','',x)) for x in span.groups())
+        if a and b:
+            if a>b:
+                raise 输入错误('报表起止月份顺序有误。')
+            return f'{a}~{b}'
     for pattern in (
         r'期间\s*[:：]\s*((?:19|20)\d{2})\.(\d{1,2})\s*[-—~～至]\s*((?:19|20)\d{2})\.(\d{1,2})(?![.\d])',
         r'(?:开始|起始)期间\s*[:：]\s*((?:19|20)\d{2})年\s*(\d{1,2})[期月]\s*[;；,，\s]+(?:结束|截止)期间\s*[:：]\s*((?:19|20)\d{2})年\s*(\d{1,2})[期月]',
@@ -1120,9 +1159,8 @@ def 表头期间(top_text):
                 if period[:7] > period[8:]:
                     raise 输入错误('报表起止月份顺序有误。')
                 return period
-    match = re.search(r'(?:会计期间|报告期间|账表期间|查询期间|起止月份)\s*[:：]?\s*((?:19|20)\d{2})(?:年|[-/])(\d{1,2})(?:月|\b)(?!\s*(?:至|到|[~～]))',top_text)
-    if match and 1 <= int(match[2]) <= 99:
-        month = f'{match[1]}-{int(match[2]):02d}'
+    match = re.search(rf'(?:会计期间|报告期间|账表期间|查询期间|起止月份)\s*[:：]?\s*({token})(?!\s*(?:至|到|[~～]))',top_text)
+    if match and (month:=会计年月(re.sub(r'\s+','',match[1]))):
         return f'{month}~{month}'
     return ''
 
@@ -1135,11 +1173,20 @@ def 确认报表期间(header_text, layout, position):
     return confirmed or source
 
 
+def 分录年度(period,day):
+    return period[:4] if period and period[:4]==period[8:12] else str(day.year)
+
+
 def 核实分录日期(rows, period):
     if period:
+        start,end = period.split('~')
         for row in rows:
             actual = 会计年月(row.期间,row.年份) or row.日期.strftime('%Y-%m')
-            if not period[:7] <= actual <= period[8:]:
+            # 仅写年末调整时核实是否覆盖调整期，不推定具体期号。
+            if (actual.endswith('-年末调整') and start[:4]<=actual[:4]<=end[:4]
+                    and (actual[:4]<end[:4] or end[5:]>'12')):
+                continue
+            if not start <= actual <= end:
                 raise 输入错误(f'{row.位置} 的分录期间 {actual} 不在注明的会计期间 {period} 内。')
 
 
@@ -1252,6 +1299,7 @@ def 分列数据(val, identifier, columns, company, position):
 
 
 def 记下确认维度(row, layout, identifier, textual):
+    row.账簿名称 = 文本(textual('账簿名称'))
     if not layout:
         return
     dims = layout.get('辅助维度')
@@ -1524,16 +1572,18 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
                 row.类型 = 文本(val('凭证类型')) or 续行来源[2]
                 row.期间 = 文本(val('期间')) or 续行来源[3]
                 row.年份 = 文本(val('年度')) or 续行来源[4]
+                row.期间取自日期 = not 文本(val('期间')) and 续行来源[5]
             else:
                 row.日期 = 日期(val('日期'), book.epoch, pos)
                 row.凭证 = identifier('凭证号')
                 if not 有值(row.凭证):
                     raise 输入错误(f'{pos} 凭证号为空或无效。')
                 row.类型 = 文本(val('凭证类型'))
+                row.期间取自日期 = not 文本(val('期间'))
                 row.期间 = 文本(val('期间')) or row.日期.strftime('%Y-%m')
-                row.年份 = 文本(val('年度')) or str(row.日期.year)
+                row.年份 = 文本(val('年度')) or 分录年度(period,row.日期)
                 if 凭证续行:
-                    续行来源 = (row.日期, row.凭证, row.类型, row.期间, row.年份)
+                    续行来源 = (row.日期, row.凭证, row.类型, row.期间, row.年份,row.期间取自日期)
             row.行号 = identifier('行号')
             row.一级编码 = identifier('一级编码')
             row.一级科目 = 文本(val('一级科目'))
@@ -1593,8 +1643,8 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
     # 唯一、末尾且带发生额的整表合计才用作独立控制，页计和科目小计不混入。
     if len(whole_totals)==1 and whole_totals[0][0].行>max(r.位置.行 for r in rows):
         result.表尾控制 = whole_totals[0]
-    result.表头指纹 = 表头指纹(展开表头(raw[:end],merges))
     result.发生额样本 = kept_samples
     result.发生额分组 = 发生额
+    result.记录表头(展开表头(raw[:end],merges))
     result.补公司全称(header_code,full_name)
     return result

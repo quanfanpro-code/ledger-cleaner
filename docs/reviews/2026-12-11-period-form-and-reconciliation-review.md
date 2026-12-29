@@ -12,9 +12,9 @@ Kimi 独立重复首次失败场景，确认两种入口的预检和正式出表
 
 依据以下文档逐项核对：
 
-- `C:\Users\27651\.workbuddy\skills\ledger-cleaner\docs\requirements\2026-12-11-period-form-and-reconciliation-requirement.md`
-- `C:\Users\27651\.workbuddy\skills\ledger-cleaner\docs\superpowers\specs\2026-12-11-period-form-and-reconciliation-design.md`
-- `C:\Users\27651\.workbuddy\skills\ledger-cleaner\docs\superpowers\plans\2026-12-11-period-form-and-reconciliation.md`
+- `docs\requirements\2026-12-11-period-form-and-reconciliation-requirement.md`
+- `docs\superpowers\specs\2026-12-11-period-form-and-reconciliation-design.md`
+- `docs\superpowers\plans\2026-12-11-period-form-and-reconciliation.md`
 
 审查了 Cursor 对以下文件的实际改动：
 
@@ -32,10 +32,10 @@ Kimi 独立重复首次失败场景，确认两种入口的预检和正式出表
 
 ### 代码依据
 
-- `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\读取账表.py:589`：`记录发生额` 会读取方案中的本期和累计两组单元格。
-- `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\读取账表.py:805`：`金额` 对 `None` 返回 0。
-- `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\读取账表.py:1169`：通用入口的 `formula_watch` 只覆盖实际出表的 `columns`，未覆盖 `发生额` 中的备选列。
-- `C:\Users\27651\.workbuddy\skills\ledger-cleaner\scripts\接入鼎信诺.py:369`：鼎信诺入口同样只检查 `columns`，没有检查备选发生额列。
+- `scripts\读取账表.py:589`：`记录发生额` 会读取方案中的本期和累计两组单元格。
+- `scripts\读取账表.py:805`：`金额` 对 `None` 返回 0。
+- `scripts\读取账表.py:1169`：通用入口的 `formula_watch` 只覆盖实际出表的 `columns`，未覆盖 `发生额` 中的备选列。
+- `scripts\接入鼎信诺.py:369`：鼎信诺入口同样只检查 `columns`，没有检查备选发生额列。
 
 因此，公式单元格没有缓存值时，程序不知道它无法核实，而是把 0 代入累计式，随后错误地显示“未核实 0 行”。
 
@@ -98,7 +98,7 @@ Cursor 提供了各任务的 RED/GREEN/VERIFY 记录。Kimi 没有通过回退�
 
 ### 编码与备份
 
-Cursor 的备份目录 `C:\Users\27651\BackUp\ledger-cleaner_20261211_131445` 中存在本次相关文件。对比备份与当前文件，未发现 BOM 状态或换行格式被意外改变：
+Cursor 的备份目录 `备份目录\ledger-cleaner_20261211_131445` 中存在本次相关文件。对比备份与当前文件，未发现 BOM 状态或换行格式被意外改变：
 
 - `读取账表.py`、`清洗账表.py`、`SKILL.md`、`readme.md`、`references\运行参数.md` 保持 CRLF；
 - `接入鼎信诺.py`、`tests\验证期初形态.py` 保持 LF；
@@ -148,6 +148,6 @@ Kimi 使用首次相同的合成数据重新执行四种场景：通用预检、
 | `tests\验证账套早查.py` | 专项通过 |
 | 合计 | **123 项单元测试 + 账套早查专项通过** |
 
-返修前备份位于 `C:\Users\27651\BackUp\ledger-cleaner_20261211_143115`。对比确认 `读取账表.py` 保持 CRLF，`接入鼎信诺.py` 和 `tests\验证期初形态.py` 保持 LF，均无 BOM。
+返修前备份位于 `备份目录\ledger-cleaner_20261211_143115`。对比确认 `读取账表.py` 保持 CRLF，`接入鼎信诺.py` 和 `tests\验证期初形态.py` 保持 LF，均无 BOM。
 
 首次阻断已经关闭，阶段 5 验收通过。Excel 界面中的长文本视觉显示和已保存但业务上可能过期的公式结果未纳入本轮专项验收；后者沿用项目原有“有缓存即可读取”的既定口径。

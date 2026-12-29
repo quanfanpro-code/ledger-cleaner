@@ -8,13 +8,16 @@ from pathlib import Path
 import re
 from openpyxl import load_workbook
 from openpyxl.utils import column_index_from_string
+import 账表说明
 
 
-def 读页(path, title):
+def 读页(path, title, 成品=False):
     with closing(load_workbook(path,read_only=True,data_only=True)) as wb:
         sheet = wb[title]
         sheet.reset_dimensions()
         data = list(sheet.values)
+        if 成品:
+            账表说明.核验(wb,title,data[0])
         width = max(map(len,data),default=0)
         return [tuple(r)+(None,)*(width-len(r)) for r in data]
 
@@ -80,7 +83,7 @@ def 对照(original, plan, folder, prior=None):
         fields = {k:column_index_from_string(v)-1 for k,v in layout['列'].items()}
         raw = 读页(original/name,title)
         trace = 读页(report,kind+'来源')[1:]
-        product = 读页(唯一(folder,'序时账' if journal else '科目余额表'),kind)
+        product = 读页(唯一(folder,'序时账' if journal else '科目余额表'),kind,成品=True)
         headers = {k:i for i,k in enumerate(product[0])}
         same = 0
         extra = {}

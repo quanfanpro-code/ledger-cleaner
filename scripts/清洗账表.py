@@ -19,13 +19,18 @@ try:
     from openpyxl import load_workbook
     from openpyxl.utils.cell import column_index_from_string, get_column_letter
     from openpyxl.utils.exceptions import InvalidFileException
-    import xlsxwriter
 except ImportError as exc:
     raise SystemExit('缺少 Excel 读写组件。请由 Agent 按技能中的安装说明补齐后再运行。') from exc
 
-from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 标识, 读表, 查看结构, 金额, 位置, 核实分录日期, 行会计期间, 金额文字, 判别期初形态, 净额毛额差额说明, 必需字段
+try:
+    import xlsxwriter
+except ImportError:
+    xlsxwriter = None
+
+from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 标识, 读表, 查看结构, 金额, 位置, 核实分录日期, 行会计期间, 金额文字, 判别期初形态, 净额毛额差额说明, 必需字段, 期间格式
 from 接入专用格式 import 辅助表, 核对列, 应用辅助, 标记上级, 查看旧表, 直接下级, 维度资料, 维度来源, 采用维度, 读专用格式, 汇总, 标注配套候选
 import 辅助复核
+import 账表说明
 from 辅助选择 import 科目路径, 角色名, 已知角色, 本户
 
 
@@ -38,7 +43,6 @@ ROOT = Path(__file__).resolve().parents[1]
 }
 原金额 = {'序时账': ('借方发生额','贷方发生额'), '余额表': ('期初净额','借方发生额','贷方发生额','期末净额')}
 金额列 = {'序时账': (6,7), '余额表': (4,6,7,8)}
-期间格式 = re.compile(r'\d{4}-(?:0[1-9]|1[0-2])~\d{4}-(?:0[1-9]|1[0-2])')
 
 
 def 准备参数():
@@ -581,7 +585,7 @@ def 归类无类型辅助(books):
         for segment, label in 分段名称.items():
             token, title = row.编码[segment-1], row.名称.get(segment,'')
             if 有值(token) and 有值(title):
-                index[(row.编码[0],row.编码[3],规范(token),规范(title))].append((row.期间,label))
+                index[(row.编码[0],row.编码[3],规范(token),规范(title))].append((行会计期间(row),label))
     for book in books:
         if book.类别 != '余额表':
             continue
@@ -960,14 +964,46 @@ def 写出文件组(任务, precision, 并行=False):
             _write_book(path, sheets, precision)
 
 
+隐藏页 = {'原始辅助余额','账表说明'}
+
+
 def _write_book(path, sheets, precision):
+    format_code = '#,##0' + ('.'+'0'*precision if precision else '')
+    if xlsxwriter is None:
+        from openpyxl import Workbook
+        from itertools import chain
+        book = Workbook()
+        for i,(name,columns,rows,num_cols,_) in enumerate(sheets):
+            sheet = book.create_sheet() if i else book.active
+            sheet.title = name
+            if name in 隐藏页:
+                sheet.sheet_state = 'hidden'
+            if len(columns)>16384 or len(rows)>=1048576:
+                raise 输入错误(f'{name} 超出 Excel 行列上限。')
+            for n,row in enumerate(chain([columns],rows)):
+                for col,value in enumerate(row):
+                    if value is None or value=='':
+                        continue
+                    cell = sheet.cell(n+1,col+1)
+                    if isinstance(value,str):
+                        if len(value)>32767:
+                            raise 输入错误(f'{name} 第{n+1}行的值超出Excel单元格允许长度。')
+                        cell.value,cell.data_type = value,'s'
+                    elif col in num_cols:
+                        if abs(value)>=10**15:
+                            raise 输入错误(f'{name} 第{n+1}行金额超过 Excel 可安全回读的精度。')
+                        cell.value,cell.number_format = value/10**precision,format_code
+                    else:
+                        cell.value = value
+        book.save(path)
+        return
     opts = {'constant_memory':True,'strings_to_formulas':False,'strings_to_urls':False,'strings_to_numbers':False}
     with xlsxwriter.Workbook(path,opts) as book:
-        amount_fmt = book.add_format({'num_format':'#,##0' + ('.'+'0'*precision if precision else '')})
+        amount_fmt = book.add_format({'num_format':format_code})
         date_fmt = book.add_format({'num_format':'yyyy-mm-dd'})
         for name,columns,rows,num_cols,widths in sheets:
             sheet = book.add_worksheet(name)
-            if name == '原始辅助余额':
+            if name in 隐藏页:
                 sheet.hide()
             if len(columns)>16384:
                 raise 输入错误(f'{name} 的原始维度超出 Excel 列数上限。')
@@ -1034,10 +1070,12 @@ def _回读工作簿(path):
         return load_workbook(path,read_only=True,data_only=True)
 
 
-def _verify_output(path, kind, expected, precision, source, company, columns, details):
+def _verify_output(path, kind, expected, precision, source, company, columns, details,说明=None):
     from datetime import datetime
     book = _回读工作簿(path)
     try:
+        if 说明 is not None or '账表说明' in book.sheetnames:
+            账表说明.核验(book,kind,columns,说明)
         if details:
             raw = book['原始辅助余额']
             lines = raw.values
@@ -1165,8 +1203,12 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
             if any(number not in belongs[kind] for number in range(2,len(data)+2)):
                 raise 输入错误(f'{kind} 有结果行找不到来源公司，停止交付。')
         company_names = {}
+        company_codes = set()
+        choices = 账表说明.分户选择(rules)
         for book in books:
             for row in book.行:
+                if not row.名称作标识 and not row.后备标识 and row.编码[0]!='本批账套':
+                    company_codes.add(row.编码[0])
                 if row.名称.get(1):
                     company_names.setdefault(row.编码[0],row.名称[1])
         companies = list(dict.fromkeys(r.编码[0] for book in books for r in book.行))
@@ -1193,7 +1235,10 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
             widths = [14,14,20,48,16,35,17,17,22,37,17,25,22] if kind == '序时账' else [16,43,22,40,18,18,19,19,18,18,23]
             source = next(book for book in books if book.类别==kind)
             flat,labels,details = 汇集原始维度(source,traces[kind],取)
-            groups = {r.编码[0]:[] for r in source.行}
+            members = defaultdict(list)
+            for r in source.行:
+                members[r.编码[0]].append(r)
+            groups = {code:[] for code in members}
             order = {code:{} for code in groups}
             for number,row in enumerate(data,2):
                 code = belongs[kind][number]
@@ -1212,8 +1257,11 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
                 if details[code]:
                     sheets.append(('原始辅助余额',原始余额表头,details[code],range(5,9),
                                    [18,32,18,18,38,19,19,19,19,36,20,12]))
+                说明 = 账表说明.生成(source,members[code],columns,company_names.get(code),
+                               code if code in company_codes else None,years[kind,code],precision,details[code],choices[code])
+                sheets.append(('账表说明',账表说明.表头,说明,(),[14,24,26,20]))
                 任务.append((target, sheets))
-                verify.append((target,kind,rows,source,code,columns,details[code]))
+                verify.append((target,kind,rows,source,code,columns,details[code],说明))
                 counts[code][kind] = len(rows)
             # 结果表行号跟着分户文件重新编号，核对表仍指得回原表。
             traces[kind] = [(*item[:-1],order[item[4]][item[-1]]) if item[-1] else item for item in traces[kind]]
@@ -1319,8 +1367,8 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
         expected = {path for path,*_ in verify}
         if len(expected)!=len(verify) or set(stage.rglob('*.xlsx'))!={report,*expected}:
             raise 输入错误('最终文件清单和预计分户不符，停止交付。')
-        for path,kind,data,source,code,columns,details in verify:
-            _verify_output(path,kind,data,precision,source,code,columns,details)
+        for path,kind,data,source,code,columns,details,说明 in verify:
+            _verify_output(path,kind,data,precision,source,code,columns,details,说明)
         final = 发布年度目录(stage,prefix+batch_year)
         print(f'写表 {reading-writing:.2f} 秒，回读 {monotonic()-reading:.2f} 秒。')
     except Exception as exc:
@@ -1360,7 +1408,12 @@ def 对比成果(old, new, report):
                 记录(tag,'原目录缺表' if key not in left else '新目录缺表')
                 continue
             with closing(_回读工作簿(left[key])) as a, closing(_回读工作簿(right[key])) as b:
-                if a.sheetnames!=b.sheetnames:
+                kind = '余额表' if key[1]=='科目余额表' else '序时账'
+                for wb in (a,b):
+                    if '账表说明' in wb.sheetnames:
+                        账表说明.核验(wb,kind,next(wb[kind].values))
+                titles = [t for t in b.sheetnames if t!='账表说明' or t in a.sheetnames]
+                if a.sheetnames!=titles:
                     记录(tag,'工作表',a.sheetnames,b.sheetnames)
                 for title in a.sheetnames:
                     if title not in b.sheetnames:

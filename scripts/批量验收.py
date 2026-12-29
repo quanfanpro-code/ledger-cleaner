@@ -10,12 +10,16 @@ from time import monotonic
 
 from 清洗账表 import _回读工作簿, 对比成果
 from 原表复核 import 唯一, 对照
+import 账表说明
 from 批量判断 import 写资料, 输入指纹
 
 
-def 读(path,title):
+def 读(path,title,成品=False):
     with closing(_回读工作簿(path)) as wb:
-        return [tuple(r) for r in wb[title].values]
+        data = [tuple(r) for r in wb[title].values]
+        if 成品 or '账表说明' in wb.sheetnames:
+            账表说明.核验(wb,title,data[0])
+        return data
 
 
 def 比较(kind,old,new,details):
@@ -58,7 +62,7 @@ def 对比版本(old,new):
     summary={}
     for kind,suffix in [('序时账','序时账'),('余额表','科目余额表')]:
         p,q=唯一(old,suffix),唯一(new,suffix)
-        result=读(q,kind)
+        result=读(q,kind,成品=True)
         stats=比较(kind,读(p,kind),result,changes)
         if kind=='余额表':
             with closing(_回读工作簿(p)) as left,closing(_回读工作簿(q)) as right:
