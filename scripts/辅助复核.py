@@ -2,7 +2,8 @@
 
 from collections import defaultdict
 
-from 批量判断 import 行有效规则, _有效对
+from 批量判断 import 行有效规则, _有效对, 合同标识
+from 辅助选择 import 角色名
 
 缺项展示词 = {'未列明辅助项目', '未列明项目', '未标明维度', '辅助维度待核'}
 银行规则名 = {'银行账户（名称和账号）', '结算账户'}
@@ -26,33 +27,51 @@ def _角色键(label, 维度来源):
 
 def 保存快照(books, rules, 取维度, 维度来源):
     """在应用辅助改写行类型、拆分行和金额前保存纯数据快照。"""
-    专用代码 = {row.编码[3] for book in books if getattr(book, '补充核对', None) is not None for row in book.行}
     snapshots = []
+    本金 = defaultdict(set)
+    利息 = []
     for book in books:
-        if getattr(book, '补充核对', None) is not None:
+        if book.类别 != '序时账' and getattr(book, '补充核对', None) is not None:
             continue
         kind = book.类别
         items = []
         for row in book.行:
             company, code = row.编码[0], row.编码[3]
             rule = rules.get((company, code)) or rules.get(code)
-            rule = 行有效规则(row, rules, 专用代码) or rule
+            source = rule[1] if rule else None
+            rule = 行有效规则(row, rules) or rule
             dims = {label: clean for label, pairs in 取维度(row).items()
                     if (clean := [(c or '', n or '') for c, n in pairs if _有效对((c, n))])}
+            for label,c,n,_ in getattr(row,'配套证据',()):
+                if _有效对((c,n)) and (c,n) not in dims.setdefault(label,[]):
+                    dims[label].append((c,n))
             pos = row.位置
             items.append({
                 '公司': company, '科目': code, '科目名称': row.名称.get(4, ''),
                 '行类型': row.行类型 or '', 'dims': dims,
-                '银行': bool(rule and rule[0] in 银行规则名),
+                '银行': bool(rule and (rule[0] in 银行规则名 or rule[1]=='维度:银行账户')),
                 '真实维度组合': bool(getattr(row, '维度项', None)),
                 '源键': (pos.文件, pos.页, pos.行),
                 '期间': getattr(row, '期间', '') or book.期间 or '',
                 '规则': tuple(rule) if rule else None,
                 '位置全文': str(row.位置),
             })
+            if source in ('loan','interest') and row.行类型 not in ('科目汇总','待核辅助'):
+                contract = 合同标识(row)
+                if not contract:
+                    continue
+                lenders = {pair for k,pairs in dims.items() if 角色名(row.辅助角色.get(k,k)) in ('贷款行','金融机构')
+                           for pair in pairs if pair[1]}
+                if source=='loan':
+                    本金[company,contract].update(lenders)
+                elif not lenders:
+                    利息.append(((company,contract),items[-1]))
         snapshots.append({
             '类别': kind, '专用': False, '行': items,
         })
+    for key,item in 利息:
+        if len(本金[key])==1:
+            item['本金贷款行'] = next(iter(本金[key]))
     return snapshots
 
 
@@ -88,6 +107,7 @@ def 关联实取角色(snapshots, traces, rules, 维度来源):
             active = [t for t in cands if t[11] is not None]
             if active:
                 cands = active
+            r['实取维度'] = cands[0][7] if cands else None
             r['实取编码名称'] = (cands[0][8] or '', cands[0][9] or '') if cands else None
 
 
@@ -190,6 +210,8 @@ def 主辅助异常核查(snapshots, 维度来源):
             shown_an = '' if (_是缺项名称(an) and an not in 原名称集) else an
             actual_has = bool(ac or shown_an)
             expected = 期望主辅助(dims, rule, 维度来源, r.get('行类型', ''))
+            if r.get('本金贷款行'):
+                expected = (*r['本金贷款行'],'贷款银行')
             if expected is None and 直取银行:
                 expected = (*_清理组合(dims)['银行账户'][0], '银行账户')
 
@@ -201,6 +223,10 @@ def 主辅助异常核查(snapshots, 维度来源):
                 ec, en, elabel = expected
                 if not actual_has:
                     追加('有值漏取', ec, en, f'原表候选「{elabel}」有值，但实际输出主辅助为空')
+                    continue
+                actual_label = r.get('实取维度')
+                if actual_label and actual_label != elabel and actual_label in dims and elabel in dims:
+                    追加('跨类替代', ec, en, f'应取「{elabel}」，来源却是「{actual_label}」')
                     continue
                 编码符合 = (str(ac) == str(ec)) if ec else not ac
                 名称符合 = (str(shown_an) == str(en)) if en else True

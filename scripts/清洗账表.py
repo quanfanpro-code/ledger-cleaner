@@ -2,7 +2,7 @@
 import argparse
 from time import monotonic
 from 批量判断 import (汇集疑点, 交接, 输入指纹, 规则明细, 写资料, 特征, 复用版式,
-                 核查复用, 保存版式, 复用判断, 已验证方案, 行有效规则, 行候选, 候选列, 占位值, _有效对)
+                 核查复用, 保存版式, 复用判断, 已验证方案, 行有效规则, 行候选, 候选列, 占位值, _有效对, 合同标识)
 from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import date
@@ -25,6 +25,7 @@ except ImportError as exc:
 from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 标识, 读表, 查看结构, 金额, 位置, 核实分录日期, 行会计期间, 金额文字, 判别期初形态, 净额毛额差额说明
 from 接入专用格式 import 辅助表, 核对列, 应用辅助, 标记上级, 查看旧表, 直接下级, 维度资料, 维度来源, 采用维度, 读专用格式, 汇总, 标注配套候选
 import 辅助复核
+from 辅助选择 import 科目路径, 角色名, 已知角色
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -285,7 +286,7 @@ def 载入版式(file, input_names, data=None):
     if not isinstance(data,dict) or not data or len(input_names) != len(set(input_names)) or not data.keys() <= set(input_names):
         raise 输入错误('版式方案需以本次输入中互不重名的文件名为索引。')
     required = {'类型','工作表','表头末行','列','辅助维度'}
-    allowed = required | {'公司标识','会计期间','凭证续行','读取','发生额','附页'}
+    allowed = required | {'公司标识','会计期间','凭证续行','读取','发生额','附页','扩展辅助','辅助角色'}
     result = {}
     for name,entry in data.items():
         if not isinstance(entry,dict) or '辅助维度' not in entry:
@@ -310,6 +311,30 @@ def 载入版式(file, input_names, data=None):
             if col > 16384 or col-1 in columns.values():
                 raise 输入错误(f'{name} 的「{key}」指定列超出范围或重复。')
             columns[key] = col-1
+        extensions = entry.get('扩展辅助',{})
+        roles = entry.get('辅助角色',{})
+        if (not isinstance(extensions,dict) or not isinstance(roles,dict)
+                or any(not isinstance(v,str) or not 规范(v) for v in roles.values())
+                or (extensions and '组合' in entry['辅助维度'])):
+            raise 输入错误(f'{name} 扩展辅助或辅助角色格式错误，十段组合不可重复选列。')
+        roles = dict(roles)
+        for dim,spec in extensions.items():
+            if (not isinstance(dim,str) or not 规范(dim) or dim in 维度覆盖 or dim=='合同编码'
+                    or not isinstance(spec,dict) or not set(spec) <= {'编码','名称','角色'}
+                    or not set(spec) & {'编码','名称'}):
+                raise 输入错误(f'{name} 扩展辅助「{dim}」须单独指定编码或名称列。')
+            if '角色' in spec:
+                role = spec['角色']
+                if not isinstance(role,str) or not 规范(role) or roles.get(dim,role)!=role:
+                    raise 输入错误(f'{name} 辅助角色「{dim}」无效或冲突。')
+                roles[dim] = role
+            for part in ('编码','名称'):
+                if part in spec:
+                    col = 列号(name,dim,spec[part])
+                    if col in columns.values():
+                        raise 输入错误(f'{name} 扩展辅助「{dim}」重复使用已确认列。')
+                    columns[f'扩展:{dim}:{part}'] = col
+        entry = {**entry,'辅助角色':roles,'辅助维度':[*entry['辅助维度'],*extensions]}
         if '公司标识' in entry and (not isinstance(entry['公司标识'],str) or not 有值(entry['公司标识'])):
             raise 输入错误(f'{name} 的公司标识需要填写来自原表的实际标识。')
         if '会计期间' in entry:
@@ -465,10 +490,10 @@ def 补充规则(title):
         return ('被投资单位' if account_kind.startswith('长期股权投资') else '股东'), 8
     if account_kind.startswith(('固定资产','累计折旧','无形资产','累计摊销')) and leaf != title:
         return ('固定资产类别' if account_kind.startswith(('固定资产','累计折旧')) else '无形资产类别'), 'literal', leaf
-    if account_kind.startswith(('应付职工薪酬','管理费用')):
-        return '归属部门', 3
-    if account_kind.startswith(('开发成本','开发产品','投资性房地产','主营业务收入','主营业务成本','销售费用')):
+    if account_kind.startswith(('开发成本','开发产品','在建工程')):
         return '归属项目', 7
+    if account_kind.startswith(('管理费用','销售费用','应付职工薪酬','开发间接费用','主营业务','其他业务','投资性房地产')):
+        return '按业务性质选择','维度待核'
     if account_kind.startswith(('应交税费','税金及附加')) and leaf != title:
         if any(x in title for x in ('房产税','土地使用税','土地增值税','预交增值税','简易计税')):
             return '涉税项目', 7
@@ -485,16 +510,18 @@ def 一级科目资料(books):
                 explicit[row.一级编码].add(row.一级科目)
             if re.fullmatch(r'\d{4}',code) and title:
                 explicit[code].add(title)
-            if re.fullmatch(r'\d{5,}',code) and title:
-                prefix,*children = re.split(r'[-－_＞>]',title,maxsplit=1)
+            if title and (row.一级编码 or re.fullmatch(r'\d{5,}',code)):
+                prefix,*children = 科目路径(code,title)
                 if children and prefix.strip():
-                    inferred[code[:4]].add(prefix.strip())
+                    inferred[row.一级编码 or code[:4]].add(prefix.strip())
     return {key:min(group) for key,group in (inferred | explicit).items() if len({规范(v) for v in group}) == 1}
 
 
 def 专用格式规则(title, root, general, dimensions):
     base = general or 补充规则(root or title)
     kind = root or title
+    if base and base[1]=='维度待核':
+        return base
     known = {d for d in dimensions if 维度来源(d) is not None}
     fixed = base and base[1] in ('loan','interest',5,8,'literal')
     eligible = known
@@ -634,20 +661,24 @@ def 账户规则(books, exact, overrides, roots, dimensions, 批量=False):
                    if row.行类型 not in ('科目汇总','待核辅助'))
     for code in sorted(account_names.keys() | unresolved_names.keys()):
         candidates = account_names[code]
-        normalized = {规范(x) for x in candidates}
-        if len(normalized) > 1:
-            leaves = {规范(re.split(r'[-_－]', name)[-1]) for name in candidates}
-            # 序时账常写短名称，余额表写全路径。末级相同就用分段最多的全称。
-            if len(leaves) == 1:
-                candidates = {max(candidates, key=lambda name: (len(re.split(r'[-_－]', name)), len(name)))}
-            else:
+        paths = {x:科目路径(code,x) for x in candidates}
+        if len({规范(v[-1]) for v in paths.values()}) > 1:
+            raise 输入错误(f'科目 {code} 在输入中有多个名称：{"、".join(sorted(candidates))}。请确认科目对应关系。')
+        if paths:
+            longest = max(paths,key=lambda x:(len(paths[x]),len(x),x))
+            full = tuple(map(规范,paths[longest]))
+            if any(tuple(map(规范,p))!=full[-len(p):] for p in paths.values()):
                 raise 输入错误(f'科目 {code} 在输入中有多个名称：{"、".join(sorted(candidates))}。请确认科目对应关系。')
+            candidates = {longest}
         if not candidates:
             questions.append(f'{unresolved_names[code]}，科目 {code} 缺少可验证的科目名称。')
             continue
         source_title = sorted(candidates)[0]
+        semantic = '-'.join(科目路径(code,source_title))
+        for row in indexed[code]:
+            row.判断科目 = semantic
         entry = exact.get(code)
-        if entry and 规范(entry[0]) == 规范(source_title):
+        if entry and 规范('-'.join(科目路径(code,entry[0]))) == 规范(semantic):
             rule = tuple(entry[1:])
             if isinstance(rule[1],str) and rule[1].startswith('专用格式:'):
                 label = rule[1].split(':',1)[1]
@@ -656,10 +687,10 @@ def 账户规则(books, exact, overrides, roots, dimensions, 批量=False):
                     continue
             basis = '内置逐科目规则'
         else:
-            rule = 补充规则(source_title)
+            rule = 补充规则(semantic)
             basis = '按科目名称匹配标准规则'
             if code in special and code not in other:
-                rule = 专用格式规则(source_title,roots.get(code[:4]),rule,dimensions.get(code,set()))
+                rule = 专用格式规则(semantic,roots.get(code[:4]),rule,dimensions.get(code,set()))
                 basis = '专用格式科目与源维度'
             elif code in dimensions and not rule:
                 labels = dimensions[code]
@@ -687,8 +718,12 @@ def 账户规则(books, exact, overrides, roots, dimensions, 批量=False):
                 if not rule:
                     rule = ('辅助维度待核','维度待核') if labels else ('原表未列辅助','无辅助')
                 basis = '科目性质和原辅助维度'
+        if rule and rule[1] in (3,6,7,8) and code not in overrides:
+            rule = ('按业务性质选择','维度待核')
+            basis = '按本行科目明细和原始角色选择'
         candidates = dimensions.get(code,set()) | composite.get(code,set())
         if code in overrides:
+            candidates = candidates | {k for row in indexed[code] for k in (row.确认维度 or []) if k!='辅助记录'}
             title, label, source, *literal = overrides[code]
             if 规范(title) != 规范(source_title):
                 questions.append(f'科目 {code} 的本批规则名称与原表不符。')
@@ -698,6 +733,11 @@ def 账户规则(books, exact, overrides, roots, dimensions, 批量=False):
             if specific and candidates and target not in candidates:
                 questions.append(f'科目 {code} 的指定维度「{target}」未在原表找到。')
                 continue
+            if rule and rule[0]=='按业务性质选择' and isinstance(source,int):
+                questions.append(f'科目 {code} 的已有规则按业务选择，不能用固定段号覆盖，请按实际维度指定。')
+                continue
+            if specific and rule and rule[1] in (3,6,7,8,'literal'):
+                rule = None
             if rule and rule[1] not in ('维度待核','无辅助'):
                 if (rule[1:] != (source,*literal)
                         and not (specific and 维度来源(target) == rule[1])):
@@ -784,7 +824,7 @@ def 贷款银行(row, catalog):
         return (code if 有值(code) else ''),name
     token, lender = 项目名称(row,8,catalog)
     if token and token != row.编码[0] and (
-        (not row.分列 and 有值(row.编码[8])) or any(term in lender for term in ('银行','信用社','信用合作','财务有限','财务公司'))
+        any(term in lender for term in ('银行','信用社','信用合作','财务有限','财务公司'))
     ):
         return token,lender
     return '', ''
@@ -792,83 +832,43 @@ def 贷款银行(row, catalog):
 
 def 辅助规则(books, rules, catalog, precision=2, review=False):
     loans = defaultdict(set)
-    专用代码 = {row.编码[3] for book in books if book.补充核对 is not None for row in book.行}
+    def 已选银行(row):
+        picked = 行有效规则(row,rules)
+        if picked and 角色名(row.辅助角色.get(picked[0],picked[0])) in ('贷款行','金融机构'):
+            return 候选列(row)[picked[0]]
+        return 贷款银行(row,catalog)
+
     for book in books:
         for row in book.行:
             if rules[row.编码[3]][1] != 'loan':
                 continue
-            bank = 贷款银行(row,catalog)
-            contract = row.合同 if row.分列 else row.编码[6]
+            bank = 已选银行(row)
+            contract = 合同标识(row)
             if bank[1] and 有值(contract):
                 loans[(row.编码[0],contract)].add(bank)
 
-    def 缺项(row,label,reason):
-        return '', '', reason
-
-    def 分列维度(row, source):
-        """按已选维度的来源复用普通分列段位，取本行有明确字段证据的真实编码和名称。"""
-        if not row.分列:
-            return '', ''
-        if isinstance(source,str):
-            if not source.startswith('维度:'):
-                return '', ''
-            target = 维度来源(source[3:])
-        elif isinstance(source,int):
-            target = source
-        else:
-            target = None
-        if target is None:
-            return '', ''
-        for segment,name in 分段名称.items():
-            if 维度来源(name) != target:
-                continue
-            token, title = row.编码[segment-1], row.名称.get(segment,'')
-            if 有值(token) and 有值(title):
-                return token, title
-        return '', ''
-
-    def 从原列(row, source, dims):
-        title = row.名称.get(4, '')
-        if source in ('loan', 'interest'):
-            order = ['贷款银行']
-        elif source == 5:
-            order = ['银行账号', '银行', '子科目']
-        elif source == 9:
-            order = ['银行']
-        elif source == 3:
-            order = ['部门']
-        elif source == 6:
-            order = ['产品']
-        elif source == 7:
-            order = ['项目']
-        elif source == 8:
-            if str(title).startswith(('应付', '预付')):
-                order = ['供应商', '个人', '往来', '客户']
-            elif str(title).startswith(('应收', '预收', '合同负债', '合同资产')):
-                order = ['客户', '个人', '往来', '供应商']
-            else:
-                order = ['往来', '客户', '供应商', '个人']
-        elif isinstance(source, str) and (source.startswith('维度:') or source.startswith('专用格式:')):
-            order = [source.split(':', 1)[1]]
-        else:
-            return None
-        fields = [name for name in order if name in dims]
-        for name in fields:
-            token, label = row.原列.get(name, ('', ''))
-            if name == '银行账号':
-                number = token or label
-                bank = row.原列.get('银行', ('', ''))[1]
-                if not (有值(number) or 有值(bank)):
-                    continue
-                shown = f'{bank} {number}' if bank and number and not 规范(bank).endswith(规范(number)) else (bank or number)
-                return number, shown
-            if 有值(token) or 有值(label):
-                return token, label
-        return ('','') if fields and source not in ('loan','interest') else None
-
     def choose(row):
+        if row.往来冲突:
+            raise 输入错误(row.往来冲突)
+        if rules[row.编码[3]][1]=='interest' and row.行类型 not in ('科目汇总','待核辅助'):
+            contract = 合同标识(row)
+            principal = loans.get((row.编码[0],contract))
+            if principal:
+                bank = 已选银行(row)
+                known = principal | ({bank} if any(bank) else set())
+                if len({规范(n) for _,n in known if 有值(n)})>1 or len({c for c,_ in known if 有值(c)})>1:
+                    if any(bank):
+                        raise 输入错误(f'{row.位置} 的利息贷款银行与同公司同合同的本金资料冲突。')
+                    return '', '', '同公司同合同未唯一匹配贷款银行'
+                if not any(bank):
+                    row.选定标签 = '贷款银行'
+                    return next((c for c,_ in known if 有值(c)),''),min(n for _,n in known),''
         if row.辅助指定 is not None:
             return row.辅助指定
+        if (not row.原始组合 and not row.辅助记录 and not row.往来冲突 and not 有值(row.银行账号)
+                and not _有效对(row.贷款行) and not 有值(row.合同)
+                and not any(_有效对(p) for p in 候选列(row).values())):
+            return '', '', ''
         if row.行类型 == '待核辅助':
             _, code, name = row.辅助记录 or ('','','')
             return code, name, (f'原辅助编码 {code or "空"}、名称 {name or "空"}、'
@@ -876,7 +876,7 @@ def 辅助规则(books, rules, catalog, precision=2, review=False):
                                 f'未能在同公司同期间同科目序时账按编码和名称唯一归类，保留原值待核')
         scope = row.编码[0],row.编码[3]
         rule = rules.get(scope,rules[scope[1]])
-        picked_rule = 行有效规则(row, rules, 专用代码)
+        picked_rule = 行有效规则(row, rules)
         if picked_rule is not None:
             if picked_rule[1] == '维度待核' or picked_rule[0] == '待判断':
                 if not review:
@@ -886,6 +886,12 @@ def 辅助规则(books, rules, catalog, precision=2, review=False):
                 return '', '', '主辅助待判断，未确定对象'
             if isinstance(picked_rule[1], str) and picked_rule[1].startswith('维度:'):
                 label = picked_rule[1][3:]
+                if label=='银行账号' and row.原列.get(label) and not row.维度项:
+                    token,name = row.原列[label]
+                    number = token or name
+                    bank = row.原列.get('银行',('',''))[1]
+                    shown = f'{bank} {number}' if bank and not 规范(bank).endswith(规范(number)) else (bank or number)
+                    return number,shown,''
                 pair = 候选列(row).get(label)
                 if pair is None and row.辅助记录 and row.辅助记录[0] == label:
                     pair = row.辅助记录[1:]
@@ -896,113 +902,25 @@ def 辅助规则(books, rules, catalog, precision=2, review=False):
                 if token or name:
                     return token, name, ''
                 return '', '', '本行未填所选辅助维度，其他原始维度见右侧维度列'
-        if scope in rules and rule[1]=='维度待核':
-            return '', '', '主辅助待判断，未确定对象'
-        if row.辅助记录 and 有值(row.辅助记录[0]) and 有值(row.辅助记录[2]):
-            if 采用维度(row, rule, row.名称.get(4,'')):
-                return row.辅助记录[1], row.辅助记录[2], ''
-            # 原辅助记录属于另一维度：本行对已选维度有明确分列字段时继续确认规则，不提前返回缺值。
-            if not 分列维度(row, rule[1])[0]:
-                return '', '', f'原表辅助类型「{row.辅助记录[0]}」与科目规则不符，保留原行待核'
-        if row.确认维度 is not None and row.确认维度 not in (['组合'], ['辅助记录']):
-            dims = list(row.确认维度)
-            if not dims:
-                return '', '', ''
-            present = list(row.实有维度) if row.实有维度 is not None else dims
-            if not present:
-                return '', '', ''
-            # 两表可能以不同名称表示同一类别，例如产品和存货类别。不能跨类别补位。
-            if len(present)==1 and scope not in rules and isinstance(rule[1],str):
-                original = present[0]
-                if rule[1]=='维度待核' or (rule[1].startswith('维度:') and 维度来源(original) is not None
-                                       and 维度来源(original)==维度来源(rule[1][3:])):
-                    return *row.原列[original], ''
-            picked = 从原列(row, rule[1], present)
-            if not picked and isinstance(rule[1],int):
-                return '', '', f'原行缺少{rule[0]}，其他原始维度见右侧维度列'
-            if scope in rules and not picked:
-                return '', '', '本行未填所选辅助维度，其他原始维度见右侧维度列'
-            if picked:
-                issue = '' if any(picked) else '本行未填所选辅助维度，其他原始维度见右侧维度列'
-                return picked[0], picked[1], issue
-            if rules[row.编码[3]][1] not in ('loan', 'interest'):
-                raise 输入错误(f'{row.位置} 科目 {row.编码[3]} 无法确定主维度，请从{"、".join(present)}中确认科目规则。')
-        dimension, source = rule[:2]
-        if source=='无辅助':
-            return '', '', ''
-        if source=='维度待核':
-            return 缺项(row,'辅助维度待核','辅助组合无法唯一选定业务维度，原文保留在来源表')
-        if row.维度项:
-            if isinstance(source,str) and source.startswith('维度:'):
-                labels = [source[3:]] if source[3:] in row.维度项 else []
-            else:
-                labels = [k for k in row.维度项 if 维度来源(k)==source]
-                if source in ('loan','interest'):
-                    labels = [k for k in ('贷款行','贷款银行','借款银行')
-                              if k in row.维度项 and any(有值(x) for x in row.维度项[k])]
-                    if not labels and not 有值(row.贷款行[1]) and 有值(row.维度项.get('金融机构',('',''))[1]):
-                        labels = ['金融机构']
-                preferred = {7:('项目','工程项目'),8:('往来单位','客商','往来对象'),5:('银行账户','银行账号'),
-                             3:('部门','成本中心'),6:('物料','商品')}.get(source,())
-                match = next((k for k in preferred if k in labels),None)
-                if match:
-                    labels = [match]
-            if len(labels)>1:
-                raise 输入错误(f'{row.位置} 的「{dimension}」有多个候选维度：{"、".join(labels)}。')
-            if labels:
-                token,name = row.维度项[labels[0]]
-                token = token if 有值(token) and str(token).strip().lower() not in 占位值 else ''
-                name = name if 有值(name) and str(name).strip().lower() not in 占位值 else ''
-                if token or name:
-                    return token,name,''
-        if isinstance(source,str) and source.startswith('维度:'):
-            if scope in rules:
-                return '', '', '原行缺少所选维度'
-            token,name = 分列维度(row, source)
-            if 有值(token):
-                return token,name,''
-            return 缺项(row,dimension+'未记录','原行缺少所选维度')
-        if (source in (5,9) or '银行账户' in dimension or dimension=='结算账户') and 有值(row.银行账号):
+        # 普通候选已逐行处理。仅保留需要配对的银行、借款和旧格式专有字段。
+        dimension,source = rule[:2]
+        if source in (5,9) and 有值(row.银行账号):
             return row.银行账号,row.名称.get(5) or row.银行账号,''
-        if source == 'literal':
-            return '', '', ''
-        if source == 'year':
-            return (row.年份,row.年份,'') if row.年份 else 缺项(row,'会计年度未记录','会计期间无法确认')
-        if source == 'currency':
-            return ('',row.币种,'') if row.币种 else 缺项(row,'币种未记录','原表缺币种')
-        if source == 'loan':
-            if not 有值(row.贷款行[1]) and row.往来冲突:
-                raise 输入错误(row.往来冲突)
-            token, name = 贷款银行(row,catalog)
-        elif source == 'interest':
-            contract = row.合同 if row.分列 else row.编码[6]
-            candidates = loans.get((row.编码[0],contract), set())
-            candidates = set(candidates)
-            if 有值(row.贷款行[1]):
-                candidates.add(贷款银行(row,catalog))
-            names = {规范(name) for _,name in candidates}
-            codes = {code for code,_ in candidates if 有值(code)}
-            if len(names) > 1 or len(codes) > 1:
-                if 有值(row.贷款行[1]):
-                    raise 输入错误(f'{row.位置} 的利息贷款银行与同公司同合同的本金资料冲突。请核对贷款银行和合同编码。')
-            if len(names) != 1 or len(codes) > 1:
+        if source in ('loan','interest'):
+            token,name = 贷款银行(row,catalog)
+            if not name and source=='interest':
                 return '', '', '同公司同合同未唯一匹配贷款银行'
-            token = next(iter(codes),'')
-            name = min(name for _,name in candidates)
-        elif isinstance(source,str) and source.startswith('专用格式:'):
-            token,name = '', ''
-        else:
-            if source == 8 and row.往来冲突:
-                raise 输入错误(row.往来冲突)
+            return token,name,'' if name else '贷款银行缺值或同一编码名称有冲突'
+        if source in (1,5,9) and row.原始组合:
             token,name = 项目名称(row,source,catalog)
-        if token:
-            return token,name,''
-        if name:
-            return '',name,f'{dimension}只有名称，按原行保留'
-        if source == 7 and (row.编码[6] == '9999' or row.名称.get(7) == '重分类-项目段'):
+            return token,name,'' if token or name else f'{dimension}缺值或同一编码名称有冲突'
+        if source=='year':
+            return (row.年份,row.年份,'') if row.年份 else ('','','会计期间无法确认')
+        if source=='currency':
+            return ('',row.币种,'') if row.币种 else ('','','原表缺币种')
+        if row.原始组合 and (row.编码[6]=='9999' or row.名称.get(7)=='重分类-项目段'):
             return '', '重分类调整', '重分类项目占位单独留痕'
-        label = '往来' if source == 8 else ('项目' if source == 7 else dimension)
-        return 缺项(row,f'{label}未记录',f'{dimension}缺值或同一编码名称有冲突')
+        return '', '', ''
     return choose
 
 
@@ -1111,7 +1029,6 @@ def 区分科目与辅助(book,rules,choose):
 def 准备输出(books, rules, names, choose, roots, 取=None):
     取 = 取 or 本批维度(books)
     results, traces, checks, warnings = {}, {}, [], []
-    专用代码 = {row.编码[3] for book in books if getattr(book,'补充核对',None) is not None for row in book.行}
     for book in books:
         kind = book.类别
         if kind=='余额表':
@@ -1121,7 +1038,8 @@ def 准备输出(books, rules, names, choose, roots, 取=None):
                 if (row.行类型 == '辅助明细' and row.辅助记录 and row.辅助指定 is None
                         and 有值(row.辅助记录[0]) and 维度来源(row.辅助记录[0]) is None
                         and not 采用维度(row,rules.get((row.编码[0],row.编码[3]),rules[row.编码[3]]),names[row.编码[3]])):
-                    row.行类型,row.科目级次 = '待核辅助',None
+                    if not 已知角色(row,row.辅助记录[0]):
+                        row.行类型,row.科目级次 = '待核辅助',None
         data = []
         trace = []
         amounts = {}
@@ -1167,7 +1085,10 @@ def 准备输出(books, rules, names, choose, roots, 取=None):
                 if book.补充核对 is not None:
                     balance_layers[(company,code)].append((row.行类型,row.金额))
             else:
-                key = (company,code,aux,aux_name,row.科目级次) if aux else (company,code,position)
+                picked = 行有效规则(row,rules)
+                label = getattr(row,'选定标签',None) or (picked or rules[code])[0]
+                role = (label,row.辅助角色.get(label,label))
+                key = (company,code,role,aux,aux_name,row.科目级次) if aux else (company,code,position)
                 if key not in amounts:
                     amounts[key] = [0,0,0,0]
                     group_keys[key] = (len(amounts)+1,code,names[code],aux or None,aux_name or None,row.科目级次)
@@ -1183,7 +1104,7 @@ def 准备输出(books, rules, names, choose, roots, 取=None):
             elif 空分录 or (kind == '余额表' and row.行类型 == '科目汇总' and not (aux or aux_name)):
                 trace_label = None
             else:
-                picked = 行有效规则(row, rules, 专用代码)
+                picked = 行有效规则(row, rules)
                 trace_label = (picked[0] if picked and picked[0] != '待判断'
                                else rules.get((company,code),rules[code])[0])
                 trace_label = getattr(row, '选定标签', None) or trace_label

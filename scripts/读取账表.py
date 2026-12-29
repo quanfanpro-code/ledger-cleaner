@@ -154,6 +154,8 @@ class 行:
     原列: dict = field(default_factory=dict)
     确认维度: list | None = None
     实有维度: tuple | None = None
+    辅助角色: dict = field(default_factory=dict)
+    判断科目: str = ''
 
     def 原辅助记录(self):
         dim,code,name = self.辅助记录
@@ -994,7 +996,10 @@ def 分列往来(title, val, identifier, position):
     groups = (('个人',('职工','职员','员工','个人')),
               ('供应商',('供应商','应付账款','应付票据','预付')),
               ('客户',('客户','应收账款','应收票据','预收','合同负债','合同资产')))
-    matches = [role for role,words in groups if any(word in title for word in words)]
+    from 辅助选择 import 明确往来
+    matches = ['个人' if role=='人员' else role for role in 明确往来(title)]
+    if not matches:
+        matches = [role for role,words in groups if any(word in title for word in words)]
     evidence = {key:(identifier(key+'编码'),文本(val(key))) for key,_ in groups}
     if any(有值(v) for v in direct):
         if len(matches) == 1:
@@ -1009,7 +1014,8 @@ def 分列往来(title, val, identifier, position):
         return token,name,''
     choices = {pair for pair in evidence.values() if any(有值(v) for v in pair)}
     if len(choices) > 1:
-        return '', '', f'{position} 的科目「{title}」同时有多种往来对象。请根据科目和原始资料确认应采用哪列。'
+        # 不同角色留在原列，交给本行候选判断。
+        return '', '', ''
     token,name = next(iter(choices), ('',''))
     return token,name,''
 
@@ -1188,6 +1194,9 @@ def 记下确认维度(row, layout, identifier, textual):
         found['银行'] = (identifier('银行编码'), 文本(textual('银行')))
     if '合同编码' in layout.get('列', {}):
         found['合同编码'] = (identifier('合同编码'),'')
+    for label, spec in layout.get('扩展辅助',{}).items():
+        found[label] = (identifier(f'扩展:{label}:编码'),文本(textual(f'扩展:{label}:名称')))
+    row.辅助角色 = layout.get('辅助角色',{})
     row.原列 = found
 
 
@@ -1299,6 +1308,10 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
         if 规范(identity) in 字段[identity_field] | extra.get(identity_field, set()):
             for key in columns:
                 col = columns[key]
+                if key.startswith('扩展:'):
+                    if 规范(values[col]) != 规范(raw[end-1][col]):
+                        raise 输入错误(f'{pos} 重复表头的扩展辅助列已改变。')
+                    continue
                 names = 字段[key] | extra.get(key, set())
                 found = [i for i,cell in enumerate(values) if 规范(cell) in names]
                 if found and col not in found:
@@ -1416,7 +1429,7 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
         # 同一科目同时有汇总和辅助明细时，无辅助信息的行是原表汇总行；带其他名称段的是辅助行。
         for row in rows:
             if not row.辅助记录 and not row.行类型:
-                row.行类型 = ('辅助明细' if any(row.名称.get(s) for s in (3,5,6,7,8,9))
+                row.行类型 = ('辅助明细' if any(row.名称.get(s) for s in (3,5,6,7,8,9)) or any(有值(v) for pair in row.原列.values() for v in pair)
                               else '科目汇总')
     if not rows:
         if controls:

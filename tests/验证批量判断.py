@@ -103,12 +103,16 @@ class 批量判断(unittest.TestCase):
                     '--复用方案',str(plan),'--判断目录',str(self.目录/目录),'--等待秒数','0',
                     '--输出目录',str(self.目录/'复用成果')],capture_output=True,encoding='utf-8',timeout=30)
         wb = load_workbook(self.目录/'序时账.xlsx')
-        wb.active['D2'] = 20
         wb.save(self.目录/'新账.xlsx')
         p = 复用('新账.xlsx','再次验证')
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertIn('复用 2',p.stdout)
         self.assertIn('独立复核',p.stdout)
+        wb.active['D2'] = 20
+        wb.save(self.目录/'金额变化.xlsx')
+        p = 复用('金额变化.xlsx','金额变化')
+        self.assertIn('待判断',p.stderr)
+        wb.active['D2'] = 10
         wb.active['C2'] = '项目组:P1,新场地;预算项目:B1,春季'
         wb.save(self.目录/'新候选.xlsx')
         p = 复用('新候选.xlsx','候选变化')
@@ -320,7 +324,7 @@ class 批量判断(unittest.TestCase):
         self.assertEqual(p.returncode,0,p.stderr)
         entries = {x['科目编码']:x for x in self.清单['事项']}
         self.assertEqual(set(entries),{'6110','6888'})
-        self.assertEqual(set(entries['6110']['可选']),{'展览项目','预算项目'})
+        self.assertEqual(set(entries['6110']['可选']),{'展览项目','预算项目','部门'})
         # 证据只汇总与候选组合并列的行；第二条仅预算项目的分录直接取，不进本组合。
         ev = entries['6110']['证据'][0]
         self.assertEqual(ev['总行数'],1)

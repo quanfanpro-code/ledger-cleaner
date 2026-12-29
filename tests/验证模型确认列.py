@@ -194,7 +194,7 @@ class 模型确认列(unittest.TestCase):
         self.assertNotIn('A楼', ''.join(str(cell) for cell in rows[0]))
         self.assertNotIn('人民币', str(rows[0][9]))
 
-    def test_多个维度能区分时按科目性质(self):
+    def test_管理费用证据不足先确认再按本批维度取值(self):
         source = self.写表('多个维度.xlsx', [
             ['日期格', '票号', '代码', '叫法', '入', '出', '户', '柜组名', '楼盘名'],
             ['2025-01-05', '001', '6602', '管理费用', 7, 0, '甲公司', '财务部', 'A楼'],
@@ -206,7 +206,12 @@ class 模型确认列(unittest.TestCase):
             '列': {'日期': 'A', '凭证号': 'B', '科目编码': 'C', '科目名称': 'D',
                    '借方': 'E', '贷方': 'F', '公司': 'G', '部门': 'H', '项目': 'I'},
         })
-        rows = self.结果行(self.跑(source, '--版式方案', str(plan)), '序时账')
+        refusal = self.跑(source,'--版式方案',str(plan))
+        self.assertNotEqual(refusal.returncode,0)
+        self.assertIn('部门',refusal.stderr)
+        rule = self.目录 / '规则.json'
+        rule.write_text(json.dumps({'6602':['管理费用','部门','专用格式:部门']}),encoding='utf-8')
+        rows = self.结果行(self.跑(source,'--版式方案',str(plan),'--科目规则',str(rule)), '序时账')
         by_code = {row[4]: row for row in rows}
         self.assertEqual(by_code['6602'][9], '财务部')
         self.assertNotIn('A楼', str(by_code['6602'][9]))
