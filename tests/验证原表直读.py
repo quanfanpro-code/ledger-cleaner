@@ -117,27 +117,6 @@ class 直读(unittest.TestCase):
         with self.assertRaisesRegex(读.输入错误,'第4行'):
             self.余额(row,row)
 
-    def 测试批次(self):
-        item = {'编号':7,'科目编码':'001','科目名称':'福利','公司':'甲','可选':['组别','人员'],
-                '已有规则':None,'证据':[{'表种':'序时账','期间':'2025-01','总行数':55,'维度':{
-                    '组别':{'对象数':1,'行数':55,'借方':'50.00','贷方':'0.00','未覆盖借方':'5.00'}}}],
-                '分录':[{'序号':str(i),'候选':{'组别':['','一组'],'人员':['',str(i)]},
-                       '摘要':'发放','位置':str(i+9)} for i in range(1,56)]}
-        (self.root/'待判断.json').write_text(json.dumps({'批次':'本轮','事项':[item]}),encoding='utf-8-sig')
-
-    def test_摘要和按序号查证(self):
-        self.测试批次()
-        r = self.调用('--判断目录',self.root,'--查看判断')
-        self.assertEqual(r.returncode,0,r.stderr)
-        self.assertIn('未覆盖借方',r.stdout)
-        self.assertIn('5.00',r.stdout)
-        self.assertIn('一组',r.stdout)
-        self.assertIn('55',r.stdout)
-        self.assertLess(len(r.stdout),1600)
-        r = self.调用('--判断目录',self.root,'--查看判断','--事项','7','--起始','51','--条数','3')
-        self.assertEqual(r.returncode,0,r.stderr)
-        self.assertEqual([v['序号'] for v in json.loads(r.stdout)['分录']],['51','52','53'])
-
     def test_不能把有组合原文佐证的编码并入名称(self):
         import 清洗账表 as 清
         fields = dict(zip('科目编码 科目名称 期初 借方 贷方 期末 客户'.split(),'ABCDEFG'))
@@ -148,13 +127,6 @@ class 直读(unittest.TestCase):
             读.读表(p,layout=plan)
         q = self.表('名称.xlsx',list(fields)+['备注'],['009','外部',0,9,9,0,'003,门店','其他文字'])
         self.assertEqual(读.读表(q,layout=plan).行[0].原列['客户'][1],'003,门店')
-
-    def test_逐项简表分开列出证据和逐笔明细(self):
-        self.测试批次()
-        p = self.调用('--判断目录',self.root,'--查看判断','--简表','--事项','7','--起始','4','--条数','2')
-        for term in ('序时账 2025-01','对象数 1','未覆盖借方 5.00','分录 4 ','分录 5 '):
-            self.assertIn(term,p.stdout)
-        self.assertNotIn('分录 6 ',p.stdout)
 
     def test_表尾总计独立发现重复加总但不拿小计当全表(self):
         path = self.root/'版式.json'
@@ -197,34 +169,6 @@ class 直读(unittest.TestCase):
         self.assertEqual(r.returncode,0,r.stderr)
         for word in ('组别 2 行','商铺 1 行','未填 1 行','占位 1 行','007','B2'):
             self.assertIn(word,r.stdout)
-
-    def test_答复错批重复越界拒绝且可重交(self):
-        self.测试批次()
-        def 提交(*args):
-            return self.调用('--判断目录',self.root,'--提交判断',*args)
-        default = '7=组别:按成本归属'
-        out = self.root/'判断.json'
-        for args in [('旧批',default),('本轮',default,default),('本轮','7=错:错误'),
-                     ('本轮',default,'7.56=人员:例外'),('本轮','7.2=人员:例外')]:
-            self.assertNotEqual(提交(*args).returncode,0)
-            self.assertFalse(out.exists())
-        r = 提交('本轮',default,'7.3=人员:按受益人')
-        self.assertEqual(r.returncode,0,r.stderr)
-        answer = json.loads(out.read_text(encoding='utf-8-sig'))
-        self.assertEqual(answer['选择']['7']['逐笔']['3']['维度'],'人员')
-        self.assertNotEqual(提交('本轮',default).returncode,0)
-
-    def test_成组答复不能覆盖重复编号(self):
-        self.测试批次()
-        p = self.root/'待判断.json'
-        batch = json.loads(p.read_text(encoding='utf-8-sig'))
-        batch['事项'].append(dict(batch['事项'][0],编号=8))
-        目录2 = self.root/'组'
-        目录2.mkdir()
-        (目录2/p.name).write_text(json.dumps(batch),encoding='utf-8-sig')
-        for ids,ok in [('7-8,8',False),('7-9',False),('7-8',True)]:
-            r = self.调用('--判断目录',目录2,'--提交判断','本轮',ids+'=组别:成本归属')
-            self.assertEqual(r.returncode==0,ok,r.stderr)
 
     def test_原表生成版式清洗回读和复用(self):
         path = self.表('凭证.xlsx', ['日期','科目编码','科目名称','摘要','借方','贷方','凭证号','辅助项'],
@@ -285,7 +229,8 @@ class 直读(unittest.TestCase):
     def test_十段本行对象不随其他记录改名(self):
         import 清洗账表 as 清
         row = 读.行(读.位置('模拟','表',3),('甲','0','0','101','0','0','0','P','0','0'),{8:'门店原名'},(20,0))
-        self.assertEqual(清.项目名称(row,8),('P','门店原名'))
+        row.原始组合='.'.join(row.编码)
+        self.assertEqual(清.候选列(row)['往来'],('P','门店原名'))
 
     def test_不重复替换组合字段中的原值(self):
         import 批量判断 as 批
@@ -328,21 +273,6 @@ class 直读(unittest.TestCase):
         wb.close()
         with self.assertRaisesRegex(ValueError,'调整项目'):
             对照(self.root,plan,out)
-
-    def test_一次核实多事项(self):
-        self.测试批次()
-        path = self.root/'待判断.json'
-        first = json.loads(path.read_text(encoding='utf-8-sig'))['事项'][0]
-        path.write_text(json.dumps({'批次':'多项','事项':[dict(first,编号=n) for n in (7,9,10)]}),encoding='utf-8-sig')
-        args = ('--判断目录',self.root,'--查看判断','--简表','--起始','2','--条数','1','--事项')
-        p = self.调用(*args,'9-10,7')
-        self.assertEqual(p.returncode,0,p.stderr)
-        self.assertEqual([v.split()[3] for v in p.stdout.splitlines() if v.startswith('批次')],['9','10','7'])
-        self.assertEqual(p.stdout.count('分录 2 '),3)
-        for bad in ('7-9','10-7','7,7','7.2'):
-            r = self.调用(*args,bad)
-            self.assertNotEqual(r.returncode,0)
-            self.assertFalse(r.stdout)
 
     def test_一次按原行查多段区域(self):
         p = self.表('样本.xlsx',['编号','内容'],['001','西'],['002','南'],['003','北'])
@@ -388,12 +318,6 @@ class 直读(unittest.TestCase):
         清.校验科目级次(SimpleNamespace(行=rows,期间=''))
         self.assertEqual([r.科目级次 for r in rows],[1,2,3])
 
-    def test_十段仅在同户同角色有唯一原名时补齐(self):
-        import 清洗账表 as 清
-        row = 读.行(读.位置('模拟','表',3),('甲','0','0','101','0','0','0','P','0','0'),{},(20,0))
-        self.assertEqual(清.项目名称(row,8,{('甲',8,'P'):'原名'}),('P','原名'))
-        self.assertEqual(清.项目名称(row,8,{('乙',8,'P'):'其他'}),('P',''))
-
     def test_按字段核验列序变化和对象互换(self):
         from 原件核验 import 对齐字段
         old = [('编码','门店','片区'),('001','西','北'),('001','东','南')]
@@ -430,11 +354,3 @@ class 直读(unittest.TestCase):
                         ['甲','001','支出','组:南','借',2,4,0,'借',6],
                         ['甲','001','支出','','借',3,5,0,'借',8])
         self.assertEqual([(r.位置.行,r.金额) for r in book.行 if r.行类型=='科目汇总'],[(5,(300,500,0,800))])
-
-    def test_已有判断不会因简表截断而改变选项(self):
-        self.测试批次()
-        r = self.调用('--判断目录',self.root,'--查看判断','--简表')
-        self.assertEqual(r.returncode,0,r.stderr)
-        self.assertIn('一组',r.stdout)
-        self.assertIn('人员',r.stdout)
-        self.assertIn('55',r.stdout)

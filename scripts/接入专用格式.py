@@ -501,9 +501,9 @@ def 汇总(rows, size):
 def 维度来源(dimension):
     from 辅助选择 import 角色名
     role = 角色名(dimension)
-    for source,labels in ((5,('银行账户','银行')), (7,('项目','课题')),
+    for source,labels in ((5,('银行账户','开户行','银行')), (7,('项目','课题')),
                           (3,('部门','门店','店铺')), (6,('产品','物料')),
-                          (8,('客户','供应商','人员','往来','被投资单位','股东','贷款行','金融机构'))):
+                          (8,('客户','供应商','人员','个人','职工','往来','往来单位','被投资单位','股东','贷款行','金融机构'))):
         if role in labels:
             return source
     return None
@@ -742,49 +742,8 @@ def 维度资料(books, supplements):
     return dimensions
 
 
-def 余额维度选择(all_books, rules, names):
-    """余额多套独立明细只选一套，不跨维度拼行；返回 {公司科目: (默认标签或None, 有序候选标签)}。"""
-    from 辅助选择 import 选择标签, 科目路径, 判断键, 角色名
-    from 批量判断 import _有效对
-    rows_by_key = defaultdict(list)
-    for book in all_books:
-        if book.类别 not in ('余额表','核算项目余额表'):
-            continue
-        for row in book.行:
-            if row.辅助记录 and row.辅助记录[0] and row.辅助记录[0] != 未列明 and _有效对(row.辅助记录[1:]):
-                rows_by_key[(row.编码[0],row.编码[3])].append(row)
-    result = {}
-    for key, rows in rows_by_key.items():
-        rule = rules.get(key, rules.get(key[1]))
-        if not rule:
-            continue
-        title = rows[0].判断科目 or 本户(names,key) or rows[0].名称.get(4,'')
-        labels = sorted({r.辅助记录[0] for r in rows})
-        title = '-'.join(科目路径(key[1],title))
-        # 独立余额按整套判断，只有所有明细一致才可证明某维度重复科目。
-        objects,roles = defaultdict(set),{}
-        for r in rows:
-            dim,token,name = r.辅助记录
-            role = 角色名(r.辅助角色.get(dim,dim))
-            if roles.setdefault(dim,role)!=role:
-                raise 输入错误(f'{r.位置} 独立余额同名维度「{dim}」业务含义不同，请核实。')
-            objects[dim].add((token,name))
-        candidates = 选择标签(labels,title,rule,roles=roles,objects=objects)
-        picked = rules.get(判断键(*key,candidates,roles))
-        label = candidates[0] if len(candidates)==1 else None
-        if picked and picked[0] in candidates:
-            label = picked[0]
-        result[key] = (label,candidates)
-    return result
-
-
 def 选定来源(books,supplements,rules,names):
-    chosen = {}
-    for key,(label,candidates) in 余额维度选择((*books,*supplements.values()),rules,names).items():
-        if label is None:
-            raise 输入错误(f'科目 {key[1]} 有多个同类辅助维度：{"、".join(candidates)}。需要确定采用哪一列。')
-        chosen[key] = 规范(label)
-    return chosen
+    return {key:规范(r[2][1]) for key,r in rules.items() if 1 in r[2]}
 
 
 def 整理分录(journal, extra, rules, names, chosen):
@@ -815,13 +774,9 @@ def 整理分录(journal, extra, rules, names, chosen):
         if not per_row and not items and not row.原列 and not row.维度项:
             continue
         picked = 行有效规则(row,rules)
-        if picked and picked[1] == '维度待核':
-            raise 输入错误(f'{row.位置} 科目 {scope[1]} 的辅助维度尚未选定，请提供判断目录完成判断。')
         label = picked[1][3:] if picked and str(picked[1]).startswith('维度:') else None
         if not label:
             continue
-        from 辅助选择 import 角色名
-        loan_rule = rule[1] in ('loan','interest') and 角色名(row.辅助角色.get(label,label)) in ('贷款行','金融机构')
         selected = []
         audit_rows = []
         for item in items:
@@ -830,13 +785,6 @@ def 整理分录(journal, extra, rules, names, chosen):
             if keep:
                 selected.append(item)
                 audit_rows.append(len(journal.补充核对)-1)
-            if loan_rule and 角色名(row.辅助角色.get(item.辅助记录[0],item.辅助记录[0]))=='合同':
-                contract = item.辅助记录[1]
-                if not 有值(contract):
-                    continue
-                if row.合同 and row.合同 != contract:
-                    raise 输入错误(f'{row.位置} 对应多个借款合同，无法唯一匹配贷款行。')
-                row.合同 = contract
         direct = row.原列.get(label,row.维度项.get(label,('','')))
         if not 有值(direct[1]) and label and row.辅助记录 and 规范(row.辅助记录[0])==规范(label):
             direct = row.辅助记录[1:]
@@ -862,12 +810,7 @@ def 整理分录(journal, extra, rules, names, chosen):
         objects = sorted({(item.辅助记录[1],item.辅助记录[2]) for item in selected})
         if len(objects) == 1:
             token,name = objects[0]
-            if loan_rule:
-                row.贷款行 = token,name
-            else:
-                row.辅助指定 = token,name,''
-        elif loan_rule:
-            row.辅助指定 = '','贷款银行待核','同一条分录对应多个贷款银行，请核对贷款归属'
+            row.辅助指定 = token,name,''
         else:
             tokens = '；'.join(token or '未登记编码' for token,_ in objects) if any(token for token,_ in objects) else ''
             row.辅助指定 = tokens,'；'.join(name for _,name in objects),''
@@ -877,15 +820,8 @@ def 整理分录(journal, extra, rules, names, chosen):
 
 
 def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, precision=2):
-    from 辅助选择 import 已知角色
     controls, details = 分组余额(balance,extra)
     output = []
-    by_account = defaultdict(list)
-    period_matches = journal and journal.期间 and journal.期间 == balance.期间
-    if period_matches:
-        for row in journal.行:
-            by_account[(row.编码[0],row.编码[3])].append(row)
-    candidate_codes = {code for _,code in journal_parts}
     balance.控制合计 = 汇总((row for row in controls.values() if row.末级),4)
     for key,base in controls.items():
         rule = 本户(rules,key)
@@ -895,35 +831,19 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, p
         if not base.末级:
             continue
         items = details.get(key,[])
-        selected, unclassified = [], []
+        selected = []
         for item in items:
             keep = chosen.get(key) is not None and 规范(item.辅助记录[0]) == chosen.get(key)
             status = '余额辅助已选' if keep else ('原表未列明余额' if item.辅助记录[0] == 未列明 else '余额其他维度')
             记录(balance,status,base,item)
             if keep:
                 selected.append(item)
-            elif item.辅助记录[0] != 未列明 and 维度来源(item.辅助记录[0]) is None and not 已知角色(item,item.辅助记录[0]):
-                unclassified.append(item)
-
-        def 待核证据(item):
-            dim, code, name = item.辅助记录
-            issue = (f'原表维度「{dim or "空"}」无法归类，保留原编码 {code or "未登记"}、'
-                     f'名称 {name or "未登记"} 及 {金额文字(item.金额, precision)} 待核')
-            return replace(item,金额=(0,0,0,0),行类型='待核辅助',辅助指定=(code,name,issue))
-
-        if not selected and key[1] in candidate_codes and (extra is not None or not items):
-            jparts = journal_parts.get(key,())
-            opening,debit,credit,closing = base.金额
-            if (period_matches and jparts and key[0]!='本批账套'
-                    and 汇总(by_account[key],2)==(debit,credit) and opening+debit-credit==closing):
-                for item in jparts:
-                    d,c = item.金额
-                    selected.append(replace(item,金额=(0,d,c,d-c)))
-                    记录(balance,'仅分配序时账已知发生额，期初未分配',base,selected[-1])
         if not selected:
-            # 由统一写出逻辑识别原行自带的对象，科目行与辅助行分别展示。
-            base.辅助指定 = None
-            output.extend(待核证据(item) for item in unclassified)
+            # 一套明细能与原数对平时仍保留其行，主辅助留空。多套平行明细只在原始余额中展示。
+            if items and len({item.辅助记录[0] for item in items})==1 and 汇总(items,4)==base.金额:
+                output.extend(replace(item,行类型='辅助明细',科目级次=None,辅助指定=('','','')) for item in items)
+            elif not items:
+                base.辅助指定 = None
             continue
         groups = defaultdict(list)
         for item in selected:
@@ -943,8 +863,7 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, p
                     if (base.金额[i]>=0 and difference[i]<0 and all(r.金额[i]>=0 for r in selected)
                         or base.金额[i]<=0 and difference[i]>0 and all(r.金额[i]<=0 for r in selected)):
                         raise 输入错误(f'{base.位置} 已选辅助的借方或贷方发生额超过科目原数，无法确认剩余金额。')
-            output.append(replace(base,金额=difference,行类型=未列明,辅助指定=('',未列明,'')))
-        output.extend(待核证据(item) for item in unclassified)
+            output.append(replace(base,金额=difference,行类型=未列明,辅助指定=('','','')))
     balance.行 = output
 
 

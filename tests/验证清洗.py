@@ -111,7 +111,7 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual(journal[0], ('日期','凭证类型','凭证号','摘要','科目编码','科目名称','借方金额','贷方金额',
                                       '辅助核算编码','辅助核算名称','一级编码','一级科目','期间'))
         self.assertEqual(journal[3][-3:-1], ('1002','银行存款'))
-        self.assertEqual([r[8:10] for r in journal[1:3]], [('S03','示例银行城东支行')]*2)
+        self.assertEqual([r[8:10] for r in journal[1:3]], [('B01','示例银行'),('001','测试公司')])
         self.assertEqual(journal[1][2], '000001')
         self.assertEqual(journal[3][6:10], (-10,0,'00005','示例银行城东支行00001234'))
         self.assertEqual(journal[4][8:10], ('009', '示例项目'))
@@ -120,45 +120,8 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual(balance[0], ('科目编码','科目名称','辅助核算编码','辅助核算名称','期初余额(借方)','期初余额(贷方)',
                                       '累计发生额(借方)','累计发生额(贷方)','期末余额(借方)','期末余额(贷方)','科目级次'))
         self.assertEqual(balance[1][4:], (60,None,-10,0,50,None,None))
-        self.assertEqual(balance[2][2:4], ('S03','示例银行城东支行'))
+        self.assertEqual(balance[2][2:4], ('001','测试公司'))
         self.assertTrue(list(result.glob('*_清洗核对.xlsx')))
-
-    def test_十段预收产品加项目多组可选交Agent(self):
-        from time import monotonic, sleep
-        book = load_workbook(self.journal)
-        sheet = book['任意凭证页']
-        for row in range(8, sheet.max_row + 1):
-            if str(sheet.cell(row, 8).value).startswith('预收账款'):
-                sheet.cell(row, 5).value = '001.0.0.2203010101.0.001.009.0.0.0'
-                sheet.cell(row, 6).value = '测试公司.缺省.-.预收账款-经营性-房产预收款-预收房款.-.销售-住宅.示例项目.缺省.缺省.缺省'
-        book.save(self.journal)
-        sys.path.insert(0, str(ROOT / 'tests'))
-        from 模拟模型确认 import 追加方案
-        exchange = self.work / '判断'
-        cmd = [sys.executable, str(SCRIPT), '--输入', str(self.journal),
-               '--输出目录', str(self.output), '--判断目录', str(exchange), '--等待秒数', '8']
-        proc = subprocess.Popen(追加方案([self.journal], cmd),
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8')
-        path = exchange / '待判断.json'
-        end = monotonic() + 15
-        while not path.exists() and proc.poll() is None and monotonic() < end:
-            sleep(.05)
-        if not path.exists():
-            self.fail(f'应生成待判断清单：{proc.communicate(timeout=5)}')
-        清单 = json.loads(path.read_text(encoding='utf-8-sig'))
-        items = 清单['事项']
-        target = [it for it in items if it['科目编码'] == '2203010101']
-        self.assertTrue(target, f'预收产品加项目应交Agent：{items}')
-        self.assertEqual(set(target[0]['可选']), {'产品', '项目'})
-        答复 = {str(it['编号']): {'维度': '项目' if it['科目编码'] == '2203010101' else it['可选'][0],
-                                  '依据': '测试指定项目'} for it in items}
-        (exchange / '判断.json').write_text(
-            json.dumps({'批次': 清单['批次'], '选择': 答复}, ensure_ascii=False), encoding='utf-8')
-        out, err = proc.communicate(timeout=20)
-        self.assertEqual(proc.returncode, 0, err + out)
-        result = Path(out.split('成果目录：')[-1].strip())
-        预收 = [r for r in self.load_rows(result, '序时账')[1:] if str(r[4]) == '2203010101']
-        self.assertEqual(预收[0][8:10], ('009', '示例项目'))
 
     def test_期间列写出(self):
         result = self.run_skill()
@@ -199,9 +162,9 @@ class 清洗行为(unittest.TestCase):
         self.make_journal(loan_conflict=True)
         result = self.run_skill()
         journal = self.load_rows(result, '序时账')
-        self.assertEqual(journal[2][8:10], (None, None))
+        self.assertEqual(journal[2][8:10],('001','测试公司'))
         pending = self.load_rows(result, '转换差异')
-        self.assertTrue(any('同公司同合同未唯一匹配贷款银行' in str(r[3]) for r in pending[1:]))
+        self.assertEqual(pending[1:],[])
 
     def test_单表自动判断和未知金额单位保护(self):
         result = self.run_skill(files=[self.balance])
@@ -394,7 +357,7 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual([(row[0],row[-1]) for row in balance[1:4]],[('2202',1),('1002',1),('220201',2)])
         self.assertEqual(balance[1],('2202','应付账款',None,None,-25,None,0,100,-125,None,1))
         self.assertIn(('220201','应付账款-货款','0001','甲供应商',-5,None,0,60,-65,None,None), balance)
-        self.assertIn(('220201','应付账款-货款',None,'未列明辅助项目',-10,None,0,0,-10,None,None), balance)
+        self.assertIn(('220201','应付账款-货款',None,None,-10,None,0,0,-10,None,None), balance)
         audit = self.load_rows(result,'辅助匹配')
         self.assertTrue(any('采购部' in row for row in audit))
         self.assertTrue(any('甲供应商' in row and 60 in row for row in audit))
@@ -493,17 +456,15 @@ class 清洗行为(unittest.TestCase):
     def test_专用格式空辅助余额只恢复已知发生额(self):
         result = self.run_skill(files=self.make_special(empty_balance=True),optional=('--公司标识','模拟公司'))
         rows = self.load_rows(result,'余额表')
-        self.assertIn(('220201','应付账款-货款','0001','甲供应商',0,None,0,60,-60,None,None),rows)
-        self.assertIn(('220201','应付账款-货款',None,'未列明辅助项目',-25,None,0,0,-25,None,None),rows)
-        logs = self.load_rows(result,'辅助匹配')
-        self.assertTrue(any(row[0] == '仅分配序时账已知发生额，期初未分配' for row in logs))
+        self.assertFalse(any(r[2] for r in rows[1:] if r[0]=='220201'))
+        self.assertEqual([r[7] for r in rows[1:] if r[0]=='220201'],[100])
 
     def test_专用格式余额保留唯一部门而不从分录补造供应商(self):
         result = self.run_skill(files=self.make_special(partial_balance=True,dated=True),optional=('--公司标识','模拟公司'))
         rows = self.load_rows(result,'余额表')
         self.assertIn(('1002','银行存款','0008','示例银行00008888',5,None,100,0,105,None,None),rows)
-        self.assertEqual([row for row in rows[1:] if row[0] == '220201' and row[10] is None],
-                         [('220201','应付账款-货款','001','采购部',-25,None,0,100,-125,None,None)])
+        self.assertEqual([row[2:4] for row in rows[1:] if row[0]=='220201' and row[10] is None],[(None,None)])
+        self.assertTrue(any('采购部' in row for row in self.load_rows(result,'辅助匹配')))
         self.assertEqual([row[7] for row in rows[1:] if row[0] == '220201' and row[10] == 2], [100])
         journal = self.load_rows(result,'序时账')
         self.assertEqual([r[8:10] for r in journal[1:] if r[4] == '220201' and r[7] == 100], [('0001','甲供应商')])
@@ -514,8 +475,7 @@ class 清洗行为(unittest.TestCase):
         paths = self.make_special()
         result = self.run_skill(files=paths[:3],optional=('--公司标识','模拟公司','--余额期间','2025-01~2025-01'))
         rows = self.load_rows(result,'余额表')
-        self.assertIn(('220201','应付账款-货款','0002','乙供应商',0,None,0,40,-40,None,None),rows)
-        self.assertIn(('220201','应付账款-货款',None,'未列明辅助项目',-25,None,0,0,-25,None,None),rows)
+        self.assertEqual([r[2:4] for r in rows[1:] if r[0]=='220201'],[(None,None)])
 
     def test_专用格式原余额期间与指定冲突时报明位置(self):
         failure = self.run_skill(False,self.make_special(partial_balance=True,dated=True),

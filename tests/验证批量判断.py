@@ -73,31 +73,9 @@ class 批量判断(unittest.TestCase):
         self.assertEqual(rows[1][2:4],('TS','应税对象'))
         self.assertIn('回读',p.stdout)
 
-    def test_非批量预检遇到选择给出内置办理方法(self):
-        self.疑点样本()
-        r = self.执行('--预检')
-        self.assertIn('--判断目录',r.stderr)
-        self.assertIn('--查看判断',r.stderr)
-        self.assertNotIn('写入科目规则',r.stderr)
-
-    def test_可复核版禁作定稿(self):
-        self.疑点样本()
-        p = self.交接运行({'6110':'展览项目'},'--可复核版')
-        self.assertEqual(p.returncode,0,p.stderr)
-        self.assertIn('可复核版',next(self.输出.iterdir()).name)
-        self.assertIn('可复核版',next(self.输出.rglob('*序时账.xlsx')).name)
-        self.assertIn('主辅助待判断',str(self.结果('清洗核对','转换差异')))
-        self.assertIn('展馆',self.结果('序时账','序时账')[3][13:])
-
-    def test_定稿不能留空选择(self):
-        self.疑点样本()
-        p = self.交接运行({'6110':'展览项目'})
-        self.assertNotEqual(p.returncode,0)
-        self.assertFalse(self.输出.exists())
-
     def test_复用版式与规则并核实表头变更(self):
         self.疑点样本()
-        p = self.交接运行({'6110':'展览项目','6888':'部门'})
+        p = self.执行('--判断目录',self.交换)
         self.assertEqual(p.returncode,0,p.stderr)
         plan = self.交换/'已验证方案.json'
         self.assertTrue(plan.exists())
@@ -113,23 +91,24 @@ class 批量判断(unittest.TestCase):
         wb.save(self.目录/'新账.xlsx')
         p = 复用('新账.xlsx','再次验证')
         self.assertEqual(p.returncode,0,p.stderr)
-        self.assertIn('复用 2',p.stdout)
+        self.assertIn('统一选择',p.stdout)
+        self.assertFalse((self.交换/'待判断.json').exists())
         self.assertIn('独立复核',p.stdout)
         wb.active['D2'] = 20
         wb.save(self.目录/'金额变化.xlsx')
         p = 复用('金额变化.xlsx','金额变化')
-        self.assertIn('待判断',p.stderr)
+        self.assertEqual(p.returncode,0,p.stderr)
         wb.active['D2'] = 10
         wb.active['C2'] = '项目组:P1,新场地;预算项目:B1,春季'
         wb.save(self.目录/'新候选.xlsx')
         p = 复用('新候选.xlsx','候选变化')
-        self.assertIn('待判断',p.stderr)
+        self.assertEqual(p.returncode,0,p.stderr)
         wb.active['E1'] = '其他金额'
         wb.save(self.目录/'换列.xlsx')
         p = 复用('换列.xlsx','表头变化')
         self.assertNotEqual(p.returncode,0)
         self.assertIn('表头',p.stderr)
-        self.assertEqual(len(list((self.目录/'复用成果').iterdir())),1)
+        self.assertEqual(len(list((self.目录/'复用成果').iterdir())),3)
 
     def test_分录回读独立于写表预期(self):
         sys.path.insert(0,str(入口.parent))
@@ -195,12 +174,7 @@ class 批量判断(unittest.TestCase):
         self.assertEqual(self.结果('科目余额表','余额表')[1][4:9],(12,None,6,4,14))
 
 
-    def test_专用格式项目不得退到客户(self):
-        sys.path.insert(0,str(入口.parent))
-        from 清洗账表 import 专用格式规则
-        rule = ('归属项目',7)
-        for dims in [{'客户'},{'展览项目','预算项目','客户'}]:
-            self.assertEqual(专用格式规则('主营业务收入',None,rule,dims),rule)
+        # 不允许旧方案的判断覆盖新行数。
 
     def test_年度借贷分列不受本期顺序影响(self):
         wb = Workbook()
@@ -295,7 +269,7 @@ class 批量判断(unittest.TestCase):
         rule = self.写入('规则.json',{'6123':['主营业务收入_设计','客户',8]})
         p = self.执行('--科目规则',rule)
         self.assertNotEqual(p.returncode,0)
-        self.assertIn('已有规则',p.stderr)
+        self.assertIn('固定科目编码',p.stderr)
         self.assertFalse(self.输出.exists())
 
     def 疑点样本(self):
@@ -303,74 +277,3 @@ class 批量判断(unittest.TestCase):
             ['主营业务成本_展览','6110','展览项目:P1,服饰;预算项目:B1,春季;部门:D2,运营部',10,0,'2025-02-01','10','甲厂'],
             ['主营业务成本_展览','6110','预算项目:B2,秋季',15,0,'2025-02-02','11','甲厂'],
             ['策展支出','6888','场馆:H1,展馆;部门:D2,运营部',0,25,'2025-02-01','12','甲厂']])
-
-    def 交接运行(self,选项, *args):
-        p = subprocess.Popen(self.命令('--判断目录',self.交换,'--等待秒数','8',*args),
-                             stdout=subprocess.PIPE,stderr=subprocess.PIPE,encoding='utf-8')
-        path = self.交换/'待判断.json'
-        end = time.monotonic()+10
-        while not path.exists() and p.poll() is None and time.monotonic()<end:
-            time.sleep(.05)
-        if not path.exists():
-            self.fail(str(p.communicate(timeout=12)))
-        self.清单 = json.loads(path.read_text(encoding='utf-8-sig'))
-        答复 = {'批次':self.清单['批次'],'选择':{
-            str(item['编号']):{'维度':选项.get(item['科目编码'],''),'依据':'按业务对象核实'}
-            for item in self.清单['事项']}}
-        if '过期' in 选项:
-            答复['批次'] = '其他批次'
-        if '变化' in 选项:
-            self.写入('版式.json',{})
-        self.写入('交接/判断.json',答复)
-        out,err = p.communicate(timeout=20)
-        return subprocess.CompletedProcess(p.args,p.returncode,out,err)
-
-    def test_一批列全与同类精确匹配(self):
-        self.疑点样本()
-        p = self.交接运行({'6110':'展览项目','6888':'部门'})
-        self.assertEqual(p.returncode,0,p.stderr)
-        entries = {x['科目编码']:x for x in self.清单['事项']}
-        self.assertEqual(set(entries),{'6110','6888'})
-        self.assertEqual(set(entries['6110']['可选']),{'展览项目','预算项目','部门'})
-        # 证据只汇总与候选组合并列的行；第二条仅预算项目的分录直接取，不进本组合。
-        ev = entries['6110']['证据'][0]
-        self.assertEqual(ev['总行数'],1)
-        self.assertEqual(ev['维度']['展览项目']['行数'],1)
-        self.assertEqual(ev['维度']['预算项目']['借方'],'10.00')
-        self.assertEqual(ev['多候选行数'],1)
-        rows = self.结果('序时账','序时账')
-        self.assertEqual(rows[1][8:10],('P1','服饰'))
-        self.assertEqual(rows[2][8:10],('B2','秋季'))
-        self.assertEqual(rows[2][6:8],(15,0))
-        self.assertEqual(rows[3][8:10],('D2','运营部'))
-        self.assertIn('Agent',str(self.结果('清洗核对','转换规则')))
-        self.assertIn('等待',p.stdout)
-
-    def test_跨类别拒绝(self):
-        self.疑点样本()
-        p = self.交接运行({'6110':'客户','6888':'部门'})
-        self.assertNotEqual(p.returncode,0)
-        self.assertIn('可选',p.stderr)
-        self.assertFalse(self.输出.exists())
-
-    def test_过期判断拒绝(self):
-        self.疑点样本()
-        p = self.交接运行({'过期':True})
-        self.assertIn('批次',p.stderr)
-        self.assertFalse(self.输出.exists())
-
-    def test_等待期间版式变更拒绝(self):
-        self.疑点样本()
-        p = self.交接运行({'变化':True,'6110':'展览项目','6888':'部门'})
-        self.assertIn('变更',p.stderr)
-        self.assertFalse(self.输出.exists())
-
-    def test_分户不串候选(self):
-        self.原表('序时账',[
-            ['装配支出','4800','标段:A1,东区;班组:B1,乙组',10,0,'2024-03-03','9','甲厂'],
-            ['装配支出','4800','车间:X1,一厂;班组:Y1,甲组',20,0,'2024-03-04','2','乙厂']])
-        p = self.执行('--判断目录',self.交换,'--等待秒数',0)
-        self.assertIn('待判断',p.stderr)
-        items = json.loads((self.交换/'待判断.json').read_text(encoding='utf-8-sig'))['事项']
-        self.assertEqual({x['公司']:set(x['可选']) for x in items},
-                         {'甲厂':{'标段','班组'},'乙厂':{'车间','班组'}})

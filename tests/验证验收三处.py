@@ -231,9 +231,7 @@ class 验收三处(unittest.TestCase):
                    '借方': 'E', '贷方': 'F', '公司': 'G', '部门编码': 'H', '部门': 'I',
                    '项目编码': 'J', '项目': 'K'},
         }})
-        rule = self.目录 / '本批规则.json'
-        rule.write_text(json.dumps({'6301':['营业外收入','项目',7]}),encoding='utf-8')
-        process = self.跑(source, plan, '--科目规则',str(rule))
+        process = self.跑(source, plan)
         rows = {row[4]: row for row in self.序时行(process)}
         self.assertEqual(rows['5001'][8:10], ('P01', '东楼'))
         self.assertNotIn('多个', str(rows['5001'][8]) + str(rows['5001'][9]))

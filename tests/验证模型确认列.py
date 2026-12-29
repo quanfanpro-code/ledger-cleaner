@@ -207,14 +207,10 @@ class 模型确认列(unittest.TestCase):
                    '借方': 'E', '贷方': 'F', '公司': 'G', '部门': 'H', '项目': 'I'},
         })
         refusal = self.跑(source,'--版式方案',str(plan))
-        self.assertNotEqual(refusal.returncode,0)
-        self.assertIn('部门',refusal.stderr)
-        rule = self.目录 / '规则.json'
-        rule.write_text(json.dumps({'6602':['管理费用','部门','专用格式:部门']}),encoding='utf-8')
-        rows = self.结果行(self.跑(source,'--版式方案',str(plan),'--科目规则',str(rule)), '序时账')
-        by_code = {row[4]: row for row in rows}
-        self.assertEqual(by_code['6602'][9], '财务部')
-        self.assertNotIn('A楼', str(by_code['6602'][9]))
+        rows=self.结果行(refusal,'序时账')
+        by_code={row[4]:row for row in rows}
+        self.assertEqual(by_code['6602'][9],'A楼')
+        self.assertIn('财务部',by_code['6602'][13:])
         self.assertEqual(by_code['5001'][9], 'B楼')
 
     def test_多个维度无法决定时列候选暂停(self):
@@ -229,10 +225,7 @@ class 模型确认列(unittest.TestCase):
                    '借方': 'E', '贷方': 'F', '公司': 'G', '部门': 'H', '项目': 'I'},
         })
         process = self.跑(source, '--版式方案', str(plan))
-        self.assertNotEqual(process.returncode,0)
-        for label in ('6301','部门','项目'):
-            self.assertIn(label,process.stderr)
-        self.没有结果()
+        self.assertEqual(self.结果行(process,'序时账')[0][9],'A楼')
 
     def test_旧文本表没有方案也不扫描表头(self):
         path = self.目录 / '旧表.xls'

@@ -51,14 +51,11 @@ class 原始维度(unittest.TestCase):
         row = 行(位置('源','明细',2),('甲','','','1475'),{4:'合同履约成本'},(0,20))
         book = 表('序时账','源','明细',1,{},[row],[],'2025-01',[],'专用格式',补充核对=[])
         dims = {'1475':{'客户','项目编号'}}
-        with self.assertRaisesRegex(输入错误,'1475.*客户.*项目编号'):
-            账户规则([book],{}, {},{},dims)
-        rules = {'1475':['合同履约成本','项目编号','专用格式:项目编号']}
-        for actual in (dims,{}):
-            chosen,_=账户规则([book],rules,rules,{},actual)
-            self.assertEqual(chosen['1475'][1],'专用格式:项目编号')
-        with self.assertRaisesRegex(输入错误,'未在原表找到'):
-            账户规则([book],rules,rules,{},{'1475':{'客户'}})
+        rules,_=账户规则([book],{}, {},{},dims)
+        self.assertEqual(rules['甲','1475'][1],'无辅助')
+        row.维度项={'客户':('1','甲客户'),'项目编号':('2','乙项目')}
+        rules,_=账户规则([book],{}, {},{},dims)
+        self.assertEqual(rules['甲','1475'][0],'客户')
 
     def test_专用格式多对象不扩行(self):
         case=验证清洗.清洗行为()

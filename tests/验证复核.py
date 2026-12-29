@@ -86,7 +86,7 @@ class 复核(unittest.TestCase):
         f = self.写('甲',[流水,line])
         a = self.写('乙',[[*流水,*辅助],[*line,'贷款银行','B','甲银行']])
         b = self.写('丙',[余额,['2501','长期借款','贷','是',1,0,0,80,80]])
-        self.assertIn(('B','甲银行'),[r[2:4] for r in self.读(self.跑([f,a,b]),'余额表')])
+        self.assertNotIn(('B','甲银行'),[r[2:4] for r in self.读(self.跑([f,a,b]),'余额表')])
         year = self.写('丁',[余额,['2501','长期借款','贷','是',1,0,0,80,80]],period=年)
         self.assertNotIn(('B','甲银行'),[r[2:4] for r in self.读(self.跑([f,a,year]),'余额表')])
 
@@ -143,7 +143,7 @@ class 复核(unittest.TestCase):
         for files in ([f,a,b],[f,b]):
             out = self.跑(files)
             self.assertEqual([r[8:10] for r in self.读(out,'序时账')],[('P1','甲单位'),('P2','乙单位')])
-            self.assertEqual([r[2:4] for r in self.读(out,'余额表')[1:]],[('P1','甲单位'),('P2','乙单位')])
+        self.assertEqual([(r[2],r[3],r[7]) for r in self.读(out,'余额表')],[(None,None,120)])
 
     def test_凭证的辅助金额也不能超额(self):
         line = ['2025-1-5','01','记',None,'货款','2202','应付账款',0,60]
