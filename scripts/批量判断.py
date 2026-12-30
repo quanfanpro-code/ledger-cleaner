@@ -17,6 +17,12 @@ def 输入指纹(paths):
 def 候选列(row):
     配套 = getattr(row, '配套候选', None)
     result=dict(配套) if 配套 is not None else 自带候选(row)
+    if getattr(row,'位置类别',None):
+        local={k:(c,n) for k,c,n in row.仅展示}
+        for label,slot in row.位置类别.items():
+            if label in result or slot not in local:
+                raise 输入错误(f'{row.位置} 辅助类别重叠或缺少原位置。')
+            result[label]=local[slot]
     for label,_,_ in getattr(row,'占位原值',()):
         if label in result and not any(result[label]):
             del result[label]

@@ -14,7 +14,8 @@ def 保存快照(books,rules,取维度,维度来源=None):
             if row.行类型 in ('科目汇总','待核辅助','未列明辅助项目'):
                 continue
             dims=取维度(row)
-            pairs=set(dims.get(field,()))
+            slot=getattr(row,'位置类别',{}).get(field,field)
+            pairs=set(dims.get(slot,()))
             pairs.update((c,n) for k,c,n,_ in getattr(row,'配套证据',()) if field==k)
             pairs=sorted({tuple(x if _有效对(x) else '' for x in pair) for pair in pairs if _有效对(pair)})
             if side and book.补充核对 is not None and not pairs:

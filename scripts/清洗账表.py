@@ -32,6 +32,7 @@ from 接入专用格式 import 辅助表, 核对列, 应用辅助, 标记上级,
 import 辅助复核
 import 账表说明
 import 原件分户 as 分
+import 辅助类别
 from 辅助选择 import 科目路径, 角色名, 已知角色, 本户
 
 
@@ -72,6 +73,10 @@ def 准备参数():
     p.add_argument('--可复核版', action='store_true',help='沿用旧版可复核文件名前缀')
     p.add_argument('--表头别名', type=Path, help='已停用，请使用 --生成版式 和 --确认')
     p.add_argument('--指定列', type=Path, help='已停用，请在版式方案中确认列位置')
+    mode.add_argument('--探查辅助',type=Path,help='将未标注类别及可核实原文组合写入新证据文件后退出')
+    p.add_argument('--辅助证据',type=Path,help='本批探查结果，按原件重验')
+    p.add_argument('--确认类别',nargs='+',default=[],help='证据组编号、唯一标签序列或 全部=标签序列')
+    p.add_argument('--位置定义',nargs='+',default=[],help='经原件明确的 编号=类别一,类别二@依据位置')
     mode.add_argument('--统计列',nargs=3,help='工作表 列字母或逗号分隔多列 数据首行')
     mode.add_argument('--特殊行',nargs=4,help='工作表 列 数据首行 逗号分隔的原文后缀')
     mode.add_argument('--按主体归档',nargs='+',type=Path,help='已通过验收的年度目录，配合新输出目录')
@@ -1319,6 +1324,8 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
                 len(results[kind]) if kind in results else None,None,None,None)
             for key,col in sorted(b.字段.items(),key=lambda item:item[1]):
                 取数项(key,get_column_letter(col+1),b.列依据 if key in ('借方','贷方') and b.列依据 else b.识别方式)
+            for no,co,code,reason in getattr(b,'类别记录',()):
+                取数项('辅助类别',no,f'{co} / {code} / {reason}',b.期间)
             for k,v in b.确认项.items():
                 取数项(k,v,'按本批原件确认')
             for number,reason in b.合计 if b.补充核对 is None else ():
@@ -1740,10 +1747,14 @@ def main():
         raise 输入错误('复用时请指定新的判断目录，不同时提供版式方案。')
     if args.判断目录 and args.判断目录.exists() and any(args.判断目录.iterdir()):
         raise 输入错误('判断目录须为空，请为本次运行使用新目录。')
-    paths = [file for _,file,_ in inp]+[args.版式方案,args.复用方案,args.科目规则,ROOT/'references'/'科目规则.json']
+    if bool(args.辅助证据)!=bool(args.确认类别 or args.位置定义) or (
+            args.辅助证据 and (args.探查辅助 or not args.判断目录)):
+        raise 输入错误('辅助证据须配合确认类别或位置定义、判断目录使用，探查与确认分开。')
+    paths = [file for _,file,_ in inp]+[args.辅助证据,args.版式方案,args.复用方案,args.科目规则,ROOT/'references'/'科目规则.json']
     fingerprint = 输入指纹(paths) if args.判断目录 else None
     files = [file.name for _,file,_ in inp]
     prior = []
+    saved = []
     raw_layout = None
     if args.复用方案:
         raw_layout,templates,prior = 复用版式(args.复用方案,files)
@@ -1790,6 +1801,7 @@ def main():
         raise 输入错误('科目辅助余额表须与一份普通余额表配套。')
     if args.复用方案:
         核查复用(inputs,templates)
+        saved=next((item['类别确认'] for item in templates if '类别确认' in item),[])
     if args.判断目录:
         templates = 保存版式(inputs,raw_layout)
         写资料(args.判断目录,'账表特征.json',[特征(b) for b in inputs])
@@ -1871,6 +1883,19 @@ def main():
             # 在筛选、补录或归并前保存原始行，避免将生成的差额当成原表项目。
             extra = supplements.get('核算项目余额表')
             book.原始余额行 = tuple(book.行) + (tuple(extra.行) if extra else ())
+    if args.探查辅助:
+        groups=辅助类别.探查(books)
+        写资料(args.探查辅助.parent,args.探查辅助.name,groups)
+        辅助类别.摘要(groups)
+        return
+    if args.判断目录:
+        if args.辅助证据:
+            evidence=json.loads(args.辅助证据.read_text(encoding='utf-8-sig'))
+            saved=辅助类别.确认(evidence,args.确认类别,args.位置定义)
+        if saved:
+            saved=辅助类别.执行(books,saved)
+            b=next(b for b in books if b.类别=='余额表')
+            next(x for x in templates if x['文件']==b.文件)['类别确认']=saved
     归类无类型辅助(books)
     exact,user_rules = 载入规则(args.科目规则)
     roots = 一级科目资料(books)
