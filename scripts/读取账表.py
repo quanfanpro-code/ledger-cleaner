@@ -162,6 +162,8 @@ class 行:
     合计原文: str = ''
     账簿名称: str = ''
     期间取自日期: bool = False
+    仅展示: tuple = ()
+    占位原值: tuple = ()
 
     def 原辅助记录(self):
         dim,code,name = self.辅助记录
@@ -196,6 +198,11 @@ class 表:
     年初累计: bool = False
     账簿名称: str = ''
     已选发生额: str = ''
+    分户控制: list = field(default_factory=list)
+    编号表: dict = field(default_factory=dict)
+    归属: dict = field(default_factory=dict)
+    确认项: dict = field(default_factory=dict)
+    配套主表: object = None
 
     def 记录表头(self,grid):
         self.表头指纹 = 表头指纹(grid)
@@ -411,7 +418,7 @@ def 必需字段(kind, fields):
     identity = {'组合'} if '组合' in fields else 分列标识
     required = 公共 | identity
     if kind == '序时账':
-        return required | {'日期', '凭证号'}
+        return required | ({'月','日','凭证号'} if '日' in fields else {'日期','凭证号'})
     for base in ('期初', '期末'):
         paired = {base+'借方', base+'贷方'}
         required |= paired if base not in fields and paired <= fields else {base}
@@ -1373,6 +1380,14 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
     company = header_company or supplied
     width = max(max(columns.values())+1, min(12, max(map(len, raw))))
     rows, totals, warnings, controls = [], [], [], []
+    import 原件分户 as 分
+    where=f'{path.name} / {sheet.title}'
+    year_cell=分.表头格(raw[:end],layout['年份格'],where) if '年份格' in layout else ''
+    info=表(kind,path.name,sheet.title,end,columns,rows,totals,'',warnings,'')
+    info.确认项={k:layout[k] for k in sorted(分.参数 & layout.keys())}
+    if '账簿清单' in layout:
+        cell=layout['账簿清单']
+        info.编号表=分.清单(分.表头格(raw[:end],cell,where),layout['编号格式'],where+' '+cell)
     whole_totals = []
     header_fallback = []
     span_start = defaultdict(list)
@@ -1507,6 +1522,16 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
                 return any(文本(val(k+x)) for x in ('','借方','贷方'))
             whole_totals.append((pos,tuple(a if present(k) else None for k,a in zip(amount_keys,amounts))))
             continue
+        limit=layout.get('上级汇总')
+        if identity==layout.get('账簿累计') or (limit and identity.endswith(limit)):
+            owner=文本(val('账簿名称')) if '按账簿' in layout and '账簿名称' in columns else identifier('公司编码') or 文本(val('公司')) or company
+            code=title=''
+            if identity!=layout.get('账簿累计'):
+                code,sep,title=identity[:-len(limit)].partition('\\')
+                if not (sep and code and title):
+                    raise 输入错误(f'{pos} 上级控制行缺科目编码或路径。')
+            info.分户控制.append((pos,owner,code,title,amounts))
+            continue
         if split_layout:
             blank_org = ('公司' in columns or '公司编码' in columns) and not (有值(val('公司')) or 有值(val('公司编码')))
             if kind=='余额表' and blank_org and not company:
@@ -1515,9 +1540,10 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
                 controls.append((pos,identity,amounts))
                 continue
             parts,names,lender,contract,conflict = 分列数据(val,identifier,columns,company,pos)
-            subtotal = 合计科目(identity) if kind=='余额表' else None
+            suffix=layout.get('科目合计','科目合计')
+            subtotal = 合计科目(identity[:-len(suffix)]+'科目合计') if kind=='余额表' and identity.endswith(suffix) else None
             if subtotal:
-                if names.get(4) and names[4] not in (subtotal[2],identity.removesuffix('科目合计')):
+                if names.get(4) and names[4] not in (subtotal[2],identity.removesuffix(suffix)):
                     raise 输入错误(f'{pos} 科目合计与名称列不一致。')
                 parts = (*parts[:3],subtotal[1],*parts[4:])
                 names[4] = subtotal[2]
@@ -1529,7 +1555,8 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
             row.后备标识 = bool(supplied and not header_company and not names.get(1)
                                  and not 有值(identifier('公司编码')))
             row.维度原文 = 组合原文(val,pos)
-            row.维度项 = 拆维度(row.维度原文,pos)
+            if not layout.get('辅助格式'):
+                row.维度项 = 拆维度(row.维度原文,pos)
             if subtotal:
                 if row.维度原文:
                     raise 输入错误(f'{pos} 科目合计带辅助对象，无法确认行类型。')
@@ -1574,19 +1601,28 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
                 row.年份 = 文本(val('年度')) or 续行来源[4]
                 row.期间取自日期 = not 文本(val('期间')) and 续行来源[5]
             else:
-                row.日期 = 日期(val('日期'), book.epoch, pos)
+                if '日' in columns:
+                    row.日期=分.年月日(year_cell or val('年') or val('年度'),val('月'),val('日'),pos)
+                else:
+                    row.日期 = 日期(val('日期'), book.epoch, pos)
                 row.凭证 = identifier('凭证号')
                 if not 有值(row.凭证):
                     raise 输入错误(f'{pos} 凭证号为空或无效。')
                 row.类型 = 文本(val('凭证类型'))
-                row.期间取自日期 = not 文本(val('期间'))
-                row.期间 = 文本(val('期间')) or row.日期.strftime('%Y-%m')
+                actual_period=文本(val('期间')) or (文本(val('月')) if layout.get('月作期间') else '')
+                row.期间取自日期 = not actual_period
+                row.期间 = actual_period or row.日期.strftime('%Y-%m')
                 row.年份 = 文本(val('年度')) or 分录年度(period,row.日期)
                 if 凭证续行:
                     续行来源 = (row.日期, row.凭证, row.类型, row.期间, row.年份,row.期间取自日期)
             row.行号 = identifier('行号')
             row.一级编码 = identifier('一级编码')
             row.一级科目 = 文本(val('一级科目'))
+            if '一级路径' in layout:
+                size=int(layout['一级路径'])
+                if len(identity)<size or not 文本(val('科目名称')).startswith(identity+'\\') or not names.get(4):
+                    raise 输入错误(f'{pos} 一级科目来源不符合确认路径。')
+                row.一级编码,row.一级科目=identity[:size],names[4].split('\\')[0]
         else:
             row.期间 = 文本(val('期间')) or 文本(val('年度'))
             row.年份 = period[:4] if period and period[:4] == period.split('~')[1][:4] else 文本(val('年度'))
@@ -1594,6 +1630,9 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
             if kind == '余额表' and not row.行类型 and row.科目级次 is not None:
                 row.行类型 = '科目汇总'
         记下确认维度(row, layout, identifier, val)
+        if info.确认项:
+            分.读辅助(row,layout)
+            分.登记账簿(info,layout,row,identifier)
         for col in combined:
             if not values[col]:
                 continue
@@ -1646,5 +1685,10 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
     result.发生额样本 = kept_samples
     result.发生额分组 = 发生额
     result.记录表头(展开表头(raw[:end],merges))
-    result.补公司全称(header_code,full_name)
+    result.确认项,result.编号表,result.归属,result.分户控制=info.确认项,info.编号表,info.归属,info.分户控制
+    if '辅助格式' in layout:
+        labels={k for r in rows for k in r.维度项} | {k for r in rows for k,_,_ in r.仅展示}
+        rows[0].确认维度=sorted(labels,key=分.维度顺序)
+    if '按账簿' not in layout:
+        result.补公司全称(header_code,full_name)
     return result

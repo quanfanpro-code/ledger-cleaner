@@ -16,7 +16,11 @@ def 输入指纹(paths):
 
 def 候选列(row):
     配套 = getattr(row, '配套候选', None)
-    return dict(配套) if 配套 is not None else 自带候选(row)
+    result=dict(配套) if 配套 is not None else 自带候选(row)
+    for label,_,_ in getattr(row,'占位原值',()):
+        if label in result and not any(result[label]):
+            del result[label]
+    return result
 
 
 def 自带候选(row):

@@ -31,6 +31,7 @@ from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 标识, �
 from 接入专用格式 import 辅助表, 核对列, 应用辅助, 标记上级, 查看旧表, 直接下级, 维度资料, 维度来源, 采用维度, 读专用格式, 汇总, 标注配套候选
 import 辅助复核
 import 账表说明
+import 原件分户 as 分
 from 辅助选择 import 科目路径, 角色名, 已知角色, 本户
 
 
@@ -71,6 +72,9 @@ def 准备参数():
     p.add_argument('--可复核版', action='store_true',help='沿用旧版可复核文件名前缀')
     p.add_argument('--表头别名', type=Path, help='已停用，请使用 --生成版式 和 --确认')
     p.add_argument('--指定列', type=Path, help='已停用，请在版式方案中确认列位置')
+    mode.add_argument('--统计列',nargs=3,help='工作表 列字母或逗号分隔多列 数据首行')
+    mode.add_argument('--特殊行',nargs=4,help='工作表 列 数据首行 逗号分隔的原文后缀')
+    mode.add_argument('--按主体归档',nargs='+',type=Path,help='已通过验收的年度目录，配合新输出目录')
     mode.add_argument('--查原值',nargs=2,help='工作表 A2:H8,B11:E11')
     p.add_argument('--对照组合',help='查标签指定连续独立列时，另提供同格辅助列逐行核对')
     mode.add_argument('--查标签',nargs=3,help='工作表 组合列 数据首行，汇总原标签和原值样例')
@@ -273,8 +277,8 @@ def 载入指定列(file):
     return result
 
 
-方案类型 = {'序时账','余额表','核算项目明细表','核算项目余额表'}
-方案列 = set(字段) | {'末级','级次','合并辅助','账面借方','账面贷方','年','月','币种'}
+方案类型 = {分.配套,'序时账','余额表','核算项目明细表','核算项目余额表'}
+方案列 = set(字段) | {'日','账簿编号','末级','级次','合并辅助','账面借方','账面贷方','年','月','币种'}
 维度覆盖 = {
     '部门': ('部门','部门编码'),
     '子科目': ('子科目','子科目编码'),
@@ -329,7 +333,7 @@ def 生成版式(files, specs, target):
                 extensions.setdefault(label,{})['编码' if key.endswith('/编码') else '名称'] = value
             elif key.startswith('@') and len(key)>1:
                 roles[key[1:]] = value
-            elif key in ('公司标识','会计期间','读取'):
+            elif key in 分.参数 or key in ('公司标识','会计期间','读取'):
                 entry[key] = value
             elif key != '无辅助' or value != '是':
                 fields[key] = value
@@ -360,7 +364,7 @@ def 载入版式(file, input_names, data=None):
     if not isinstance(data,dict) or not data or len(input_names) != len(set(input_names)) or not data.keys() <= set(input_names):
         raise 输入错误('版式方案需以本次输入中互不重名的文件名为索引。')
     required = {'类型','工作表','表头末行','列','辅助维度'}
-    allowed = required | {'公司标识','会计期间','凭证续行','读取','发生额','附页','扩展辅助','辅助角色'}
+    allowed = required | 分.参数 | {'公司标识','会计期间','凭证续行','读取','发生额','附页','扩展辅助','辅助角色'}
     result = {}
     for name,entry in data.items():
         if not isinstance(entry,dict) or '辅助维度' not in entry:
@@ -376,6 +380,9 @@ def 载入版式(file, input_names, data=None):
             raise 输入错误(f'{name} 的「凭证续行」只有序时账可用，且需要填写 true 或 false。')
         if type(end) is not int or not 1 <= end <= 10000 or not isinstance(fields,dict) or not fields.keys() <= 方案列:
             raise 输入错误(f'{name} 的版式方案表头行号或字段不合法。')
+        分.检查(name,entry)
+        if kind==分.配套:
+            entry={**entry,'类型':'余额表','配套余额':True}
         检查辅助维度(name, entry['辅助维度'], fields)
         columns = {}
         for key,value in fields.items():
@@ -816,7 +823,7 @@ def 准备输出(books, rules, names, choose, roots, 取=None):
             trace_aux, trace_name = aux,aux_name
             trace_label = 本户(rules,(company,code))[0] if not 空分录 else None
             trace.append((row.位置.文件,row.位置.页,row.位置.行,row.行号 or None,company,code,row.原始组合 or row.合计原文 or None,trace_label,
-                          trace_aux or None,trace_name,row.维度原文 or None,output_row))
+                          trace_aux or None,trace_name,row.维度原文 or (json.dumps(row.占位原值,ensure_ascii=False) if row.占位原值 else None),output_row))
         if kind == '余额表':
             for (_,code),layer in balance_layers.items():
                 if len(layer) > 1 and layer[0][1] != 向量合计((amount for _,amount in layer[1:]),4):
@@ -872,9 +879,12 @@ def 原始维度(row):
     if '合同编码' in row.原列:
         items.append(('合同',row.原列['合同编码'][0],''))
     items.extend(row.配套维度)
+    items.extend(getattr(row,'仅展示',()))
+    if getattr(row,'按组展示',False):
+        items.sort(key=lambda p:分.维度顺序(p[0]))
     result = defaultdict(list)
     for dim,code,name in items:
-        if (code or name) and (code,name) not in result[dim]:
+        if (code or name or (dim,code,name) in getattr(row,'仅展示',())) and (code,name) not in result[dim]:
             result[dim].append((code,name))
     return result
 
@@ -1231,6 +1241,7 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
             folders[code] = candidate
             reserved.add(candidate.casefold())
             (stage/candidate).mkdir()
+        per_company=[]
         for kind,data in results.items():
             widths = [14,14,20,48,16,35,17,17,22,37,17,25,22] if kind == '序时账' else [16,43,22,40,18,18,19,19,18,18,23]
             source = next(book for book in books if book.类别==kind)
@@ -1245,6 +1256,25 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
                 groups[code].append((*row,*展开维度(flat[number],labels[code])))
                 order[code][number] = len(groups[code])+1
             for code,rows in groups.items():
+                if getattr(args,'分账簿',False):
+                    selected=members[code]
+                    actual=rows
+                    if source.控制合计 is not None:
+                        selected=[r for r in selected if r.行类型=='科目汇总' and r.末级]
+                        indices={t[-1] for r,t in zip(source.行,traces[kind])
+                                 if r.编码[0]==code and r.行类型=='科目汇总' and r.末级 and t[-1]}
+                        actual=[rows[order[code][i]-2] for i in indices]
+                    size=len(原金额[kind])
+                    before=向量合计((r.金额 for r in selected),size)
+                    after=向量合计((tuple(r[i] for i in 金额列[kind]) for r in actual),size)
+                    if before!=after:
+                        raise 输入错误(f'{code} 分户前后金额不一致。')
+                    for field,a,b in zip(原金额[kind],before,after):
+                        per_company.append((code,kind+field,a,b,a-b,'本户原数与本户成品'))
+                    linked=len(order[code])
+                    if kind=='序时账' and linked!=len(selected):
+                        raise 输入错误(f'{code} 分户后分录数量不一致。')
+                    per_company.append((code,kind+'行数',linked*10**precision,len(rows)*10**precision,0,'来源对应结果与本户成品'))
                 year = 年度名称(years[kind,code])
                 name = 安全名称(company_names.get(code,code))
                 target = stage/folders.get(code,'')/f'{prefix}{year}_{name}_{表名[kind]}.xlsx'
@@ -1273,9 +1303,10 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
             for code in companies:
                 detail = '、'.join(f'{kind} {counts[code][kind]} 行' for kind in 表名 if kind in counts[code])
                 print(f'  {folders[code]}：{detail}')
-        sources = [*books,*supplements.values()]
+        mains=[b.配套主表 for b in books if b.配套主表]
+        sources = [*books,*supplements.values(),*mains]
         overview = []
-        audit_checks = list(checks)
+        audit_checks = list(checks)+per_company
         for b in sources:
             kind = b.类别
             def 取数项(*cols):
@@ -1288,6 +1319,8 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
                 len(results[kind]) if kind in results else None,None,None,None)
             for key,col in sorted(b.字段.items(),key=lambda item:item[1]):
                 取数项(key,get_column_letter(col+1),b.列依据 if key in ('借方','贷方') and b.列依据 else b.识别方式)
+            for k,v in b.确认项.items():
+                取数项(k,v,'按本批原件确认')
             for number,reason in b.合计 if b.补充核对 is None else ():
                 if b.表尾控制 and b.表尾控制[0].行==number:
                     reason += '，已独立核实 ' + ' '.join(
@@ -1323,7 +1356,10 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
         native_audit = [item for book in books for item in (book.补充核对 or [])]
         if native_audit:
             sheets.append(('辅助匹配',核对列,native_audit,range(8,12),[38,48,48,18,21,19,34,15,*([19]*4)]))
-        if split:
+        if getattr(args,'分账簿',False):
+            sheets.append(('分户目录',['公司标识','分户目录','序时账行数','余额表行数','账簿编号','账簿全名','公司名称'],
+                          [(c,folders.get(c),counts[c].get('序时账'),counts[c].get('余额表'),args.账簿映射.get(c),c,company_names.get(c)) for c in companies],(),[20,48,18,18,20,48,36]))
+        elif split:
             sheets.append(('分户目录',['公司标识','分户目录','序时账行数','余额表行数'],
                           [(c,folders[c],counts[c].get('序时账'),counts[c].get('余额表')) for c in companies],(),[20,48,18,18]))
         controls = [(str(pos),code,*values) for b in books for pos,code,values in b.集团控制]
@@ -1392,6 +1428,7 @@ def 对比成果(old, new, report):
             raise 输入错误(f'{folder} 未找到清洗成品。')
         return files
     left,right = 文件表(old),文件表(new)
+    cells=0
     total = 0
     with (report.open('x',encoding='utf-8-sig') if report else nullcontext()) as log:
         def 记录(*args):
@@ -1428,12 +1465,14 @@ def 对比成果(old, new, report):
                         if count==1:
                             headers = list(r or s)
                         for j,(v,w) in enumerate(zip_longest(r,s),1):
-                            if v!=w:
+                            cells+=1
+                            if v!=w or type(v)!=type(w):
                                 col = get_column_letter(j)
                                 field = headers[j-1] if j<=len(headers) else col
                                 by_field[col] += 1
                                 记录(tag,title,col+str(count),field,v,w)
                     print(f'{tag} / {title} 含表头 {count} 行，差异 {total-start}，按列 {dict(by_field)}')
+    print(f'逐格比较 {cells} 个单元格。')
     print(f'成品差异共 {total} 处。')
     if total:
         raise SystemExit(1)
@@ -1538,6 +1577,7 @@ def 标签统计(rows,col,start):
             raise ValueError
     except ValueError:
         raise 输入错误('查标签需要列字母和数据首行号。')
+    formats,examples=Counter(),{}
     empty = placeholder = other = 0
     count = Counter()
     samples = defaultdict(dict)
@@ -1547,10 +1587,15 @@ def 标签统计(rows,col,start):
             empty += 1
             continue
         pos = f'{col}{number}'
+        for key in 分.格式证据(raw):
+            formats[key]+=1
+            examples.setdefault(key,(pos,raw))
         try:
             pairs = 拆维度(raw,pos)
         except 输入错误:
             other += 1
+            formats['未识别原值']+=1
+            examples.setdefault('未识别原值',(pos,raw))
             if other<=3:
                 print('未识别',pos,raw)
             continue
@@ -1562,6 +1607,8 @@ def 标签统计(rows,col,start):
                 if len(samples[label])<3:
                     samples[label].setdefault(pair,pos)
     print(f'{col} 列从第 {first} 行起，未填 {empty} 行，占位 {placeholder} 行，未识别 {other} 行，含合计与页脚。')
+    for key,n in formats.items():
+        print(key,n,*examples[key])
     for label,n in count.items():
         print(f'{label} {n} 行',*[f'{pos}={c},{v}' for (c,v),pos in samples[label].items()])
 
@@ -1570,9 +1617,12 @@ def 查询原件(path, args):
     from 读取账表 import 合计科目
     from 接入专用格式 import 打开源
     from openpyxl.utils.cell import range_boundaries
-    title,loc,*code = args.查原值 or args.查科目 or args.查标签
+    query=args.统计列 or args.特殊行
+    title,loc,*code = query or args.查原值 or args.查科目 or args.查标签
     try:
-        if code and not args.查标签:
+        if query:
+            pass
+        elif code and not args.查标签:
             index = column_index_from_string(loc)
             lo,hi,first,last = 1,16384,1,None
         elif not args.查标签:
@@ -1592,6 +1642,10 @@ def 查询原件(path, args):
         for name,_,rows,_,_ in sheets:
             if name!=title:
                 continue
+            if query or args.查标签:
+                print(path.name,name)
+            if query:
+                return 分.探查(rows,loc,code[0],code[1].split(',') if args.特殊行 else ())
             if args.查标签:
                 if ':' in loc or args.对照组合:
                     return 独立列统计(rows,loc,code[0],args.对照组合)
@@ -1624,13 +1678,15 @@ def main():
         sys.stderr.reconfigure(encoding='utf-8')
     start = monotonic()
     args = 准备参数()
+    if args.按主体归档:
+        return 分.归档(args.按主体归档,args.输出目录,安全名称)
     if args.对比成果:
         return 对比成果(*args.对比成果,args.差异清单)
     if args.输入:
         args.输入 = [唯一输入(p) for p in args.输入]
     if args.对照组合 and not args.查标签:
         raise 输入错误('--对照组合 需要 --查标签 和独立列范围。')
-    if args.查原值 or args.查科目 or args.查标签:
+    if args.统计列 or args.特殊行 or args.查原值 or args.查科目 or args.查标签:
         if len(args.输入 or [])!=1 or not 1<=args.条数<=200 or args.起始<1:
             raise 输入错误('请用 --输入 指定一份原件，起始从1开始，条数为1至200。')
         return 查询原件(args.输入[0],args)
@@ -1694,7 +1750,10 @@ def main():
     elif args.版式方案:
         raw_layout = json.loads(args.版式方案.read_text(encoding='utf-8-sig'))
     layouts = 载入版式(args.版式方案,files,raw_layout)
-    if not args.判断目录:
+    by_ledger=any(p.get('按账簿') for p in layouts.values())
+    if by_ledger and (not all(p.get('按账簿') for p in layouts.values()) or args.公司标识):
+        raise 输入错误('分账簿时须逐表确认账簿归属，不可统一指定公司标识。')
+    if not args.判断目录 and not by_ledger:
         早查公司(inp,layouts)
     books,supplements = [],{}
     seen = {}
@@ -1712,23 +1771,40 @@ def main():
                 book = 读表(file,kind,selected_sheet,args.表头扫描行数,{},{},args.金额小数位,plan,args.公司标识,args.余额期间)
             if kind and book.类别 != kind:
                 raise 输入错误(f'{file.name} 实际识别为{book.类别}，与指定的{kind}不同。')
-            if book.类别 in seen:
-                raise 输入错误(f'{seen[book.类别]} 和 {file.name} 都识别为{book.类别}，请确认使用哪份。')
-            seen[book.类别] = file.name
+            role=分.配套 if plan.get('配套余额') else book.类别
+            if role in seen:
+                raise 输入错误(f'{seen[role]} 和 {file.name} 都识别为{role}，请确认使用哪份。')
+            seen[role] = file.name
             inputs.append(book)
         except (输入错误, OSError, BadZipFile, InvalidFileException) as exc:
             failures.append(f'{file.name}：{exc}' if file.name not in str(exc) else str(exc))
     if failures:
         raise 输入错误('\n'.join(failures))
-    if args.判断目录 and len(inputs)==2:
+    if args.判断目录 and len(inputs)==2 and not by_ledger:
         核实已读公司(inputs,layouts)
-    统一公司(inputs)
+    if not by_ledger:
+        统一公司(inputs)
+    args.账簿映射=分.统一账簿(inputs)
+    args.分账簿=by_ledger
+    if 分.配套 in seen and ('余额表' not in seen or '核算项目余额表' in seen):
+        raise 输入错误('科目辅助余额表须与一份普通余额表配套。')
     if args.复用方案:
         核查复用(inputs,templates)
     if args.判断目录:
         templates = 保存版式(inputs,raw_layout)
         写资料(args.判断目录,'账表特征.json',[特征(b) for b in inputs])
     loaded = monotonic()
+    if 分.配套 in seen:
+        primary=next(b for b in inputs if b.文件==seen['余额表'])
+        detail=next(b for b in inputs if b.文件==seen[分.配套])
+        if any(b.补充核对 is not None for b in (primary,detail)):
+            raise 输入错误('配套余额仅适用两份已确认的通用分列余额原件。')
+        核实余额期间(primary)
+        核实余额期间(detail)
+        if any(r.合计原文 for r in detail.行):
+            识别分户余额(detail,args.金额小数位)
+        分.配套归并(primary,detail)
+        inputs=[b for b in inputs if b is not primary]
     for book in inputs:
         native = book.补充核对 is not None
         if args.公司标识:
@@ -1750,9 +1826,9 @@ def main():
                         row.年份 = period[:4] if period[:4] == period[8:12] else ''
             if not is_balance:
                 核实分录日期(book.行,period)
-        if book.类别=='余额表' and not native:
+        if book.类别=='余额表' and not native and not book.配套主表:
             识别分户余额(book, args.金额小数位)
-        if book.类别 == '余额表' and (native or any(r.科目级次 is not None for r in book.行)):
+        if book.类别 == '余额表' and (native or book.配套主表 or any(r.科目级次 is not None for r in book.行)):
             if not native and not any(r.行类型 for r in book.行):
                 graded = {(r.编码[0],r.编码[3]) for r in book.行 if r.科目级次 is not None}
                 for row in book.行:
@@ -1769,7 +1845,16 @@ def main():
                 accounts = [r for r in book.行 if r.行类型=='科目汇总']
                 book.控制合计 = 汇总((row for row in accounts if row.末级),4)
         if not native and book.类别 in 表名:
+            分.核控制(book)
             核实表尾合计(book,args.金额小数位)
+            if book.配套主表:
+                primary=book.配套主表
+                primary.控制合计=book.控制合计
+                parents={(r.编码[0],r.编码[3]) for r in book.行 if r.行类型=='科目汇总' and not r.末级}
+                for src in primary.行:
+                    src.末级=(src.编码[0],src.编码[3]) not in parents
+                分.核控制(primary)
+                核实表尾合计(primary,args.金额小数位)
         if book.类别 in 辅助表:
             supplements[book.类别] = book
         else:
