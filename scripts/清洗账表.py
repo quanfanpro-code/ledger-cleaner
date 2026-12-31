@@ -1247,19 +1247,51 @@ def 核对发生额(books,取=原始维度):
 
 def 对象发生额(balances,entries,取,ref):
     # 每个维度分别比较。平行明细不能跨维度相加，单笔分录的多对象金额不能由总额猜分。
+    def 未标注(dim):
+        return dim=='未标明维度' or dim.startswith('未标注辅助')
+
+    def 组合键(r,dims):
+        # 只认连续的原位置。单列无类别的编码、名称按第一个位置处理。
+        if '未标明维度' in dims:
+            if len(dims)!=1:
+                return None
+            slots=['未标明维度']
+        else:
+            slots=[f'未标注辅助{i}' for i in range(1,len(dims)+1)]
+        if any(d not in dims or len(dims[d])!=1 for d in slots):
+            return None
+        marks=账表说明.原貌(r).get('占位',{}) if r.占位原值 else {}
+        return tuple((dims[d][0],marks.get(d,('',''))) for d in slots)
+
+    def 组合原文(key):
+        return ''.join(f'【{code or mc}｜{name or mn}】' if code or mc else f'【{name or mn}】'
+                       for (code,name),(mc,mn) in key)
+
     def collect(rows,detail):
         sums=defaultdict(lambda:defaultdict(lambda:[0,0]))
         ambiguous=set()
         by_group=defaultdict(set)
         for r in rows:
             names={slot:label for label,slot in getattr(r,'位置类别',{}).items()}
-            for dim,values in 取(r).items():
+            dims=取(r)
+            if dims and not names and not r.维度项 and all(map(未标注,dims)):
+                key=组合键(r,dims)
+                if key and any(any(pair) for pair,_ in key):
+                    # 空维度名只在此处作内部分组，避免与原表中同名的实际维度混合。
+                    if detail:
+                        by_group[''].add(getattr(r,'维度组','组合'))
+                    pair=sums[''][key]
+                    debit,credit=r.金额[1:3] if detail else r.金额
+                    pair[0]+=debit
+                    pair[1]+=credit
+                    continue
+            for dim,values in dims.items():
                 dim=names.get(dim,dim)
                 if not any(any(pair) for pair in values):
                     continue
                 if detail:
                     by_group[dim].add(getattr(r,'维度组','组合'))
-                if dim=='未标明维度' or dim.startswith('未标注辅助'):
+                if 未标注(dim):
                     ambiguous.add(dim)
                     continue
                 parts=[(c,n,amount) for label,c,n,amount in getattr(r,'配套证据',()) if label==dim]
@@ -1279,11 +1311,12 @@ def 对象发生额(balances,entries,取,ref):
     b,other=collect(entries,False)
     for dim in sorted(a.keys()|b.keys()|uncertain|other):
         left,right=a[dim],b[dim]
+        label=dim or '完整辅助值组合'
         if dim in uncertain|other:
-            yield dim,'',None,None,'维度或分项归属未确定'
+            yield label,'',None,None,'维度或分项归属未确定'
             continue
         keys=left.keys()|right.keys()
-        mixed=len({k[0] for k in keys})>1
+        mixed=bool(dim) and len({k[0] for k in keys})>1
         partial=any(向量合计(group.values(),2)!=total for group,total in
                     [(left,ref),(right,向量合计((j.金额 for j in entries),2))] if total is not None)
         for key in sorted(keys):
@@ -1291,12 +1324,12 @@ def 对象发生额(balances,entries,取,ref):
             if key not in right and left[key]==[0,0]:
                 status='余额在账，本期无发生'
             elif not left or not right:
-                status='仅一表列示此维度'
+                status='仅一表列示此维度' if dim else '仅一表列示无标签组合'
             elif mixed and (key[0]=='名称' or key not in left or key not in right):
                 status='编码缺失，无法唯一对照'
             elif partial:
                 status='维度部分覆盖，单列核实'
-            yield dim,key[1],left.get(key),right.get(key),status
+            yield label,key[1] if dim else 组合原文(key),left.get(key),right.get(key),status
 
 
 def 写结果(args, books, supplements, rules, names, prepared, 取=None):
