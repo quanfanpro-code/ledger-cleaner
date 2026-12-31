@@ -12,7 +12,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from openpyxl import load_workbook
-from openpyxl.utils.cell import get_column_letter, range_boundaries
+from openpyxl.utils.cell import get_column_letter, range_boundaries, column_index_from_string
 from openpyxl.utils.datetime import from_excel
 
 
@@ -1465,6 +1465,16 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
         if number in 横向合并:
             raise 输入错误(f'{pos}：数据区合并跨越{横向合并[number]}列，请拆分后确认原值。')
         identity = identifier(identity_field)
+        marker=(layout or {}).get('行规则',{}).get('小计列值')
+        if marker and kind=='余额表':
+            if not isinstance(marker,dict) or set(marker)!={'列','值'} or not marker['值'] or not re.fullmatch('[A-Z]{1,3}',marker['列']):
+                raise 输入错误('组内小计须明确指定独立行类型列字母及其标志值。')
+            marker_col=column_index_from_string(marker['列'])-1
+            if marker_col in columns.values() or marker_col>=len(values):
+                raise 输入错误(f'{pos} 小计标志应使用单独的行类型列。')
+            if 文本(values[marker_col])==marker['值']:
+                totals.append((number,f'分组小计 {identity} {marker["值"]} 原列金额 '+str([val(k) for k in used_amounts])))
+                continue
         if 规范(identity) in 字段[identity_field] | extra.get(identity_field, set()):
             if any(isinstance(val(k),(int,float)) or re.search(r'\d',文本(val(k))) for k in used_amounts):
                 raise 输入错误(f'{pos} 疑似重复表头含金额，请核实，不能自动跳过。')
@@ -1542,6 +1552,10 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
             parts,names,lender,contract,conflict = 分列数据(val,identifier,columns,company,pos)
             suffix=layout.get('科目合计','科目合计')
             subtotal = 合计科目(identity[:-len(suffix)]+'科目合计') if kind=='余额表' and identity.endswith(suffix) else None
+            if not subtotal and kind=='余额表' and suffix and identity.endswith(suffix) and '科目合计' in layout and names.get(4):
+                bare=identity.removesuffix(suffix).strip()
+                if bare and chr(92) not in bare:
+                    subtotal=(identity,bare,names[4])
             if subtotal:
                 if names.get(4) and names[4] not in (subtotal[2],identity.removesuffix(suffix)):
                     raise 输入错误(f'{pos} 科目合计与名称列不一致。')
@@ -1626,6 +1640,8 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
         else:
             row.期间 = 文本(val('期间')) or 文本(val('年度'))
             row.年份 = period[:4] if period and period[:4] == period.split('~')[1][:4] else 文本(val('年度'))
+            if {'期初借方','期初贷方','期末借方','期末贷方'}<=columns.keys():
+                row.原始六列=tuple(amount(k) for k in ('期初借方','期初贷方','借方','贷方','期末借方','期末贷方'))
             row.科目级次 = 解析科目级次(identifier('科目级次'),pos)
             if kind == '余额表' and not row.行类型 and row.科目级次 is not None:
                 row.行类型 = '科目汇总'

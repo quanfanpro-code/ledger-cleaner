@@ -1,11 +1,11 @@
-"""第 1 版交接表。只描述已经确认的本户成品。"""
+"""第 2 版交接表。只描述已经确认的本户成品。"""
 from collections import defaultdict
 from 读取账表 import 会计年月, 输入错误
 
 
 表头 = ('区块','键','值','备注')
 元信息键 = ('协议版本 来源工具 表类型 公司名称 公司编码 账簿名称 年度 起始期间 截止期间 '
-         '发生额口径 含调整期 调整期范围 主辅判定 金额精度 主表工作表 原始辅助余额表').split()
+         '发生额口径 含调整期 调整期范围 主辅判定 金额精度 主表工作表 原始辅助余额表 币种 生成批次').split()
 固定角色 = {
     '余额表':'科目编码 科目名称 主辅助编码 主辅助名称 期初借 期初贷 累计借 累计贷 期末借 期末贷 科目级次'.split(),
     '序时账':'日期 凭证类型 凭证号 摘要 科目编码 科目名称 借方金额 贷方金额 主辅助编码 主辅助名称 一级编码 一级科目 期间'.split(),
@@ -64,21 +64,29 @@ def 分户选择(rules):
     return result
 
 
-def 生成(book,rows,columns,company,code,years,precision,details,choices):
+def 生成(book,rows,columns,company,code,years,precision,details,choices,batch_id=None):
     kind = book.类别
     journal = kind=='序时账'
     ledgers = {r.账簿名称 for r in rows if r.账簿名称}
     if book.账簿名称:
         ledgers.add(book.账簿名称)
     annual,start,end,status,adjustments = 期间信息(book,rows,years)
+    # 原表筛选期可以是单月。选取年初余额和本年累计时，输出数的覆盖期必须与之相符。
+    if not journal and book.年初累计 and end:
+        if start and start[:4]!=end[:4]:raise ValueError('跨年累计须按年度分别清洗')
+        start=end[:4]+'01'
     basis = '双组口径' if book.发生额分组 else book.已选发生额
-    levels = {r.科目级次 for r in rows if r.行类型=='科目汇总' or not r.行类型} if not journal else set()
-    meta = dict(协议版本=1,来源工具='ledger-cleaner',表类型='序时账' if journal else '科目余额表',
+    import uuid
+    currency={r.币种 for r in rows if r.币种}
+    if len(currency)>1 or len(ledgers)>1:
+        raise ValueError('同一成品有多个币种或账簿，请分别核对并拆分')
+    meta = dict(协议版本=2,来源工具='ledger-cleaner',表类型='序时账' if journal else '科目余额表',
                 公司名称=company,公司编码=code,账簿名称=next(iter(ledgers)) if len(ledgers)==1 else None,
                 年度=annual,起始期间=start,截止期间=end,发生额口径='序时账逐笔' if journal else basis,
                 含调整期=status,调整期范围=adjustments,
-                主辅判定='逐笔分录' if journal else '科目级次列' if levels and None not in levels else '无级次列',
-                金额精度=precision,主表工作表=kind,原始辅助余额表='原始辅助余额' if details else None)
+                主辅判定='逐笔分录' if journal else '行标识',
+                金额精度=precision,主表工作表=kind,原始辅助余额表='原始辅助余额' if details else None,
+                币种=next(iter(currency)) if len(currency)==1 else '账簿本币',生成批次=batch_id or uuid.uuid4().hex)
     data = [('元信息',k,None if v=='' else v,None) for k,v in meta.items()]
     data.extend(列角色(kind,columns,book.已选发生额=='本期发生'))
     data.extend(choices)
@@ -102,8 +110,8 @@ def 核验(wb,kind,columns,expected=None):
     raw = '原始辅助余额' if '原始辅助余额' in wb.sheetnames else None
     journal = kind=='序时账'
     bases = ('序时账逐笔',) if journal else (None,'年度累计','本期发生','双组口径')
-    modes = (None,'逐笔分录') if journal else ('科目级次列','无级次列')
-    if (meta['协议版本']!=1 or meta['来源工具']!='ledger-cleaner' or meta['主表工作表']!=kind
+    modes = (None,'逐笔分录') if journal else ('行标识',)
+    if (meta['协议版本']!=2 or meta['来源工具']!='ledger-cleaner' or meta['主表工作表']!=kind
             or meta['表类型']!=('序时账' if journal else '科目余额表')
             or meta['发生额口径'] not in bases or meta['主辅判定'] not in modes
             or meta['原始辅助余额表']!=raw or meta['含调整期'] not in ('是','否','未知')

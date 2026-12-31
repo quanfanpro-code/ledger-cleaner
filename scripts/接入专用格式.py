@@ -867,7 +867,10 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, p
                     if (base.金额[i]>=0 and difference[i]<0 and all(r.金额[i]>=0 for r in selected)
                         or base.金额[i]<=0 and difference[i]>0 and all(r.金额[i]<=0 for r in selected)):
                         raise 输入错误(f'{base.位置} 已选辅助的借方或贷方发生额超过科目原数，无法确认剩余金额。')
-            output.append(replace(base,金额=difference,行类型=未列明,辅助指定=('','','')))
+            if supported:
+                output.extend(replace(item,行类型=未列明,辅助指定=('','','')) for item in known)
+            else:
+                balance.警示.append((base.位置,'未分配差额',str(difference)))
     balance.行 = output
 
 

@@ -110,20 +110,37 @@ def 复用版式(path,files):
                    for k in ('公司','科目编码','选择','依据')) for x in data['判断'])):
         raise 输入错误('复用方案字段不完整，请使用正式回读通过后保存的方案。')
     templates = {x['文件']:x for x in data['原表']}
-    ordered = [templates[f] for f in files] if set(files)==set(templates) else data['原表']
+    # 单份没有顺序歧义，仍须重新比对表头、主体及业务口径。
+    if len(files)==1 and len(templates)==1:
+        templates={next(iter(files)):next(iter(templates.values()))}
+    if set(files)!=set(templates):
+        raise 输入错误('原件名称变化，须按内容重新确认版式对应关系，不能按文件顺序套用。')
+    ordered = [templates[f] for f in files]
     return {f:item['版式'] for f,item in zip(files,ordered)},ordered,data['判断']
+
+
+def 口径证据(book):
+    return {'表种':book.类别,'期间':book.期间,'发生额':book.已选发生额,
+            '账簿':sorted({r.账簿名称 for r in book.行 if r.账簿名称}),
+            '币种':sorted({r.币种 for r in book.行 if r.币种}),
+            '维度':sorted({k for r in book.行 for k in r.维度项}),
+            '合计标记':any(r.合计原文 for r in book.行),
+            '原级次':any(r.科目级次 is not None for r in book.行)}
 
 
 def 核查复用(books, templates):
     for book,item in zip(books,templates,strict=True):
+        evidence=item.get('口径证据')
         if book.表头指纹!=item['表头指纹'] or book.字段!=item['实际字段']:
             raise 输入错误(f'{book.文件} 的表头或字段发生变化，请查看结构并重新确认版式。')
+        if not evidence or evidence!=口径证据(book):
+            raise 输入错误(f'{book.文件} 期间、金额或分组依据有变化，请重核版式。')
         if sorted({r.编码[0] for r in book.行})!=item['账套']:
             raise 输入错误(f'{book.文件} 的账套范围发生变化，请重新确认版式。')
 
 
 def 保存版式(books, layouts):
-    return [{'文件':b.文件,'版式':layouts[b.文件],'表头指纹':b.表头指纹,'实际字段':b.字段,
+    return [{'文件':b.文件,'版式':layouts[b.文件],'表头指纹':b.表头指纹,'实际字段':b.字段,'口径证据':口径证据(b),
              '账套':sorted({r.编码[0] for r in b.行})} for b in books]
 
 

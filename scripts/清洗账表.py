@@ -30,7 +30,7 @@ except ImportError:
 from 读取账表 import 输入错误, 字段, 规范, 文本, 有值, 标识, 读表, 查看结构, 金额, 位置, 核实分录日期, 行会计期间, 金额文字, 判别期初形态, 净额毛额差额说明, 必需字段, 期间格式
 from 接入专用格式 import 辅助表, 核对列, 应用辅助, 标记上级, 查看旧表, 直接下级, 维度资料, 维度来源, 采用维度, 读专用格式, 汇总, 标注配套候选
 import 辅助复核
-import 账表说明
+import 账表说明, 成品身份, uuid
 import 原件分户 as 分
 import 辅助类别
 from 辅助选择 import 科目路径, 角色名, 已知角色, 本户
@@ -170,81 +170,7 @@ def 核实余额期间(book):
             periods[key] = period,row.位置
 
 
-def 识别分户余额(book, precision=2):
-    """空公司行仅在同科目的公司金额能独立对回时作为集团控制数。"""
-    marked = {}
-    for row in book.行:
-        if row.合计原文:
-            key = row.编码[0],row.编码[3]
-            if key in marked:
-                raise 输入错误(f'{row.位置} 与 {marked[key].位置} 重复列出同一科目合计。')
-            marked[key] = row
-    if not book.集团控制 and not marked:
-        if not {'维度组合','合并辅助'}.intersection(book.字段) or any(r.科目级次 is not None for r in book.行):
-            return
-        plain = {(r.编码[0],r.编码[3]) for r in book.行 if not r.维度原文}
-        if not any(r.维度原文 and (r.编码[0],r.编码[3]) in plain for r in book.行):
-            return
-    controls = {}
-    subtotals = {}
-    # 同户同科目有多条空维度时，四项金额同时等于其余行之和才可能是汇总。
-    空维度明细 = set()
-    groups = defaultdict(list)
-    for row in book.行:
-        groups[row.编码[0],row.编码[3]].append(row)
-    for key,group in groups.items():
-        blanks = [r for r in group if not r.维度原文]
-        parent = marked.get(key)
-        if not parent and len(blanks)>1:
-            total = 向量合计((r.金额 for r in group),4)
-            hits = [r for r in blanks if tuple(2*v for v in r.金额)==total]
-            if len(hits)==1:
-                parent = hits[0]
-            elif len({(r.名称.get(4),r.金额,r.科目级次) for r in hits})>1:
-                raise 输入错误(f'{blanks[0].位置} 有多条不同的空维度行可作科目合计，需确认位置。')
-            elif hits:
-                parent = hits[0]
-        if not parent and blanks:
-            parent = blanks[0]
-        if parent:
-            subtotals[key] = parent
-            空维度明细.update(id(r) for r in blanks if r is not parent
-                        and (key not in marked or not any(any(v) for v in r.原列.values())))
-    amounts = defaultdict(lambda:[0,0,0,0])
-    for (_,code),row in subtotals.items():
-        for i,value in enumerate(row.金额):
-            amounts[code][i] += value
-    for pos,code,values in book.集团控制:
-        if code in controls or tuple(amounts.get(code,(0,0,0,0))) != values:
-            raise 输入错误(f'{pos} 公司为空，科目 {code} 的四项金额无法唯一对回各公司汇总。')
-        controls[code] = values
-    if controls and not any(code in amounts and any(values) for code,values in controls.items()):
-        raise 输入错误(f'{book.集团控制[0][0]} 缺少可验证的非零公司汇总，无法确认空白行的归属。')
-    hierarchy = {key:1 for key in subtotals}
-    for key,children in sorted(直接下级(subtotals).items(),key=lambda pair:len(pair[0][1])):
-        for child in children:
-            hierarchy[key[0],child.编码[3]] = hierarchy[key]+1
-    details = defaultdict(list)
-    for row in book.行:
-        key = row.编码[0],row.编码[3]
-        if key not in subtotals:
-            raise 输入错误(f'{row.位置} 的辅助行找不到同公司的科目汇总。')
-        if row.维度原文 or id(row) in 空维度明细 or (key in marked and row is not marked[key]):
-            row.行类型,row.科目级次 = '辅助明细',None
-            if id(row) in 空维度明细:
-                row.行类型 = '未列明辅助项目'
-                row.辅助指定 = ('','','')
-            details[key].append(row)
-        else:
-            row.行类型 = '科目汇总'
-            if row.科目级次 is None:
-                row.科目级次 = hierarchy[key]
-    for key,rows in details.items():
-        if 向量合计((r.金额 for r in rows),4)!=subtotals[key].金额:
-            detail = 净额毛额差额说明(subtotals[key].金额, 向量合计((r.金额 for r in rows), 4), precision)
-            if not controls or key in marked:
-                raise 输入错误(f'{subtotals[key].位置} 的辅助金额与公司科目行不符，无法确认是否为汇总行；{detail}')
-    book.行 = [r for key,parent in subtotals.items() for r in (parent,*details[key])]
+from 核算关系 import 识别分户余额, 建立目录
 
 
 def 载入别名(file):
@@ -338,6 +264,11 @@ def 生成版式(files, specs, target):
                 extensions.setdefault(label,{})['编码' if key.endswith('/编码') else '名称'] = value
             elif key.startswith('@') and len(key)>1:
                 roles[key[1:]] = value
+            elif key in ('单行科目','全为明细','仅末级','空维度控制'):
+                if value not in ('是','否'):raise 输入错误(f'{name} {key} 只能为是或否')
+                entry.setdefault('行规则',{})[key]=value=='是'
+            elif key=='名称分隔':
+                entry.setdefault('行规则',{})[key]=value
             elif key in 分.参数 or key in ('公司标识','会计期间','读取'):
                 entry[key] = value
             elif key != '无辅助' or value != '是':
@@ -369,7 +300,7 @@ def 载入版式(file, input_names, data=None):
     if not isinstance(data,dict) or not data or len(input_names) != len(set(input_names)) or not data.keys() <= set(input_names):
         raise 输入错误('版式方案需以本次输入中互不重名的文件名为索引。')
     required = {'类型','工作表','表头末行','列','辅助维度'}
-    allowed = required | 分.参数 | {'公司标识','会计期间','凭证续行','读取','发生额','附页','扩展辅助','辅助角色'}
+    allowed = required | 分.参数 | {'公司标识','会计期间','凭证续行','读取','发生额','附页','扩展辅助','辅助角色','行规则'}
     result = {}
     for name,entry in data.items():
         if not isinstance(entry,dict) or '辅助维度' not in entry:
@@ -728,8 +659,7 @@ def 余额保留行(book, data, trace):
     account_rows = {item[-1]:row for row,item in zip(book.行,trace,strict=True)
                     if row.行类型 == '科目汇总' or (not row.行类型 and row.科目级次 is not None)}
     controls = {scopes[number]:row for number,row in account_rows.items()}
-    parents = {(child.编码[0],child.编码[3]):key
-               for key,children in 直接下级(controls).items() for child in children}
+    parents = {key:(key[0],r.直接上级) for key,r in controls.items() if getattr(r,'直接上级','')}
     needed = {scopes[number] for number in keep}
     for key in tuple(needed):
         while key in parents and parents[key] not in needed:
@@ -780,6 +710,11 @@ def 核实表尾合计(book,precision):
 def 准备输出(books, rules, names, choose, roots, 取=None):
     取 = 取 or 本批维度(books)
     results, traces, checks, warnings = {}, {}, [], []
+    catalog={}
+    for b in books:
+        if b.类别=='余额表':
+            for (org,code),r in 建立目录(b.行,getattr(b,'行规则',None)).items():
+                catalog[org[0],code]=r.根
     for book in books:
         kind = book.类别
         if kind=='余额表':
@@ -798,8 +733,8 @@ def 准备输出(books, rules, names, choose, roots, 取=None):
             if issue:
                 warnings.append((kind,str(row.位置),code,issue))
             if kind == '序时账':
-                first_code = row.一级编码 or (code[:4] if re.fullmatch(r'\d{4,}|\d{4}(?:[.-]\d+)+',code) else '')
-                first_name = row.一级科目 or 本户(roots,(company,first_code))
+                first_code = catalog.get((company,code),row.一级编码 or (code[:4] if re.fullmatch(r'\d{4,}|\d{4}(?:[.-]\d+)+',code) else ''))
+                first_name = 本户(names,(company,first_code)) or row.一级科目 or 本户(roots,(company,first_code))
                 data.append((row.日期,row.类型 or None,row.凭证,row.摘要 or None,code,row.名称.get(4) or account_name,*row.金额,
                              aux or None,aux_name or None,first_code or None,first_name or None,row.期间 or None))
                 output_row = len(data)+1
@@ -832,7 +767,7 @@ def 准备输出(books, rules, names, choose, roots, 取=None):
         if kind == '余额表':
             for (_,code),layer in balance_layers.items():
                 if len(layer) > 1 and layer[0][1] != 向量合计((amount for _,amount in layer[1:]),4):
-                    raise 输入错误(f'科目 {code} 的辅助明细与未列明项目无法对回科目汇总。')
+                    warnings.append((kind,'辅助覆盖',code,'明细未覆盖控制数，单列差额'))
             for key,(o,d,c,e) in amounts.items():
                 _,code,name,aux,aux_name,level = group_keys[key]
                 data.append((code,name,aux,aux_name,o,None,d,c,e,None,level))
@@ -979,10 +914,11 @@ def 写出文件组(任务, precision, 并行=False):
             _write_book(path, sheets, precision)
 
 
-隐藏页 = {'原始辅助余额','账表说明'}
+隐藏页 = {'原始辅助余额','账表说明','账表行标识','行口径'}
 
 
 def _write_book(path, sheets, precision):
+    from decimal import Decimal
     format_code = '#,##0' + ('.'+'0'*precision if precision else '')
     if xlsxwriter is None:
         from openpyxl import Workbook
@@ -1007,7 +943,7 @@ def _write_book(path, sheets, precision):
                     elif col in num_cols:
                         if abs(value)>=10**15:
                             raise 输入错误(f'{name} 第{n+1}行金额超过 Excel 可安全回读的精度。')
-                        cell.value,cell.number_format = value/10**precision,format_code
+                        cell.value,cell.number_format = Decimal(value).scaleb(-precision),format_code
                     else:
                         cell.value = value
         book.save(path)
@@ -1036,7 +972,7 @@ def _write_book(path, sheets, precision):
                     if c in 金额列:
                         if abs(value) >= 10**15:
                             raise 输入错误(f'{name} 第{r+1}行金额超过 Excel 可安全回读的精度。')
-                        sheet.write_number(r,c,value/(10**precision),amount_fmt)
+                        sheet.write_number(r,c,Decimal(value).scaleb(-precision),amount_fmt)
                     elif isinstance(value,date):
                         sheet.write_datetime(r,c,value,date_fmt)
                     else:
@@ -1091,6 +1027,10 @@ def _verify_output(path, kind, expected, precision, source, company, columns, de
     try:
         if 说明 is not None or '账表说明' in book.sheetnames:
             账表说明.核验(book,kind,columns,说明)
+            if kind=='余额表':
+                for name in ('账表行标识','行口径'):
+                    if book[name].sheet_state!='hidden' or sum(1 for _ in book[name].values)!=len(expected)+1:
+                        raise 输入错误(f'{name} 行数或隐藏状态错误。')
         if details:
             raw = book['原始辅助余额']
             lines = raw.values
@@ -1219,6 +1159,7 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
                 raise 输入错误(f'{kind} 有结果行找不到来源公司，停止交付。')
         company_names = {}
         company_codes = set()
+        batch_id=uuid.uuid4().hex
         choices = 账表说明.分户选择(rules)
         for book in books:
             for row in book.行:
@@ -1293,8 +1234,12 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
                     sheets.append(('原始辅助余额',原始余额表头,details[code],range(5,9),
                                    [18,32,18,18,38,19,19,19,19,36,20,12]))
                 说明 = 账表说明.生成(source,members[code],columns,company_names.get(code),
-                               code if code in company_codes else None,years[kind,code],precision,details[code],choices[code])
+                               code if code in company_codes else None,years[kind,code],precision,details[code],choices[code],batch_id)
                 sheets.append(('账表说明',账表说明.表头,说明,(),[14,24,26,20]))
+                if kind=='余额表':
+                    origins={order[code][item[-1]]:r for r,item in zip(source.行,traces[kind])
+                             if item[-1] in order[code] and r.编码[0]==code}
+                    成品身份.追加(sheets,origins)
                 任务.append((target, sheets))
                 verify.append((target,kind,rows,source,code,columns,details[code],说明))
                 counts[code][kind] = len(rows)
@@ -1786,6 +1731,7 @@ def main():
             if role in seen:
                 raise 输入错误(f'{seen[role]} 和 {file.name} 都识别为{role}，请确认使用哪份。')
             seen[role] = file.name
+            book.行规则=plan.get('行规则',{})
             inputs.append(book)
         except (输入错误, OSError, BadZipFile, InvalidFileException) as exc:
             failures.append(f'{file.name}：{exc}' if file.name not in str(exc) else str(exc))
@@ -1813,8 +1759,6 @@ def main():
             raise 输入错误('配套余额仅适用两份已确认的通用分列余额原件。')
         核实余额期间(primary)
         核实余额期间(detail)
-        if any(r.合计原文 for r in detail.行):
-            识别分户余额(detail,args.金额小数位)
         分.配套归并(primary,detail)
         inputs=[b for b in inputs if b is not primary]
     for book in inputs:
@@ -1840,7 +1784,7 @@ def main():
                 核实分录日期(book.行,period)
         if book.类别=='余额表' and not native and not book.配套主表:
             识别分户余额(book, args.金额小数位)
-        if book.类别 == '余额表' and (native or book.配套主表 or any(r.科目级次 is not None for r in book.行)):
+        if book.类别 == '余额表' and (native or book.配套主表 or any(r.行类型=='科目汇总' for r in book.行)):
             if not native and not any(r.行类型 for r in book.行):
                 graded = {(r.编码[0],r.编码[3]) for r in book.行 if r.科目级次 is not None}
                 for row in book.行:
@@ -1848,7 +1792,7 @@ def main():
                     row.行类型 = '辅助明细' if row.科目级次 is None and key in graded else '科目汇总'
             校验科目级次(book)
             originally_leaf = {id(row) for row in book.行 if row.末级}
-            标记上级(book.行)
+            建立目录(book.行,book.行规则)
             if native and '末级' in book.字段:
                 for row in book.行:
                     if not row.末级 and id(row) in originally_leaf:

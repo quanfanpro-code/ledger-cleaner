@@ -42,6 +42,7 @@ class 批量判断(unittest.TestCase):
                          '列':dict(zip(列,'ABCDEFGH'))}
         if 类别 == '余额表':
             self.版式[名]['公司标识'] = '甲厂'
+            self.版式[名]['行规则']={'空维度控制':True,'单行科目':True}
 
     def 命令(self, *args):
         return [sys.executable,'-B','-X','utf8',str(入口),'--输入',
@@ -102,13 +103,14 @@ class 批量判断(unittest.TestCase):
         wb.active['C2'] = '项目组:P1,新场地;预算项目:B1,春季'
         wb.save(self.目录/'新候选.xlsx')
         p = 复用('新候选.xlsx','候选变化')
-        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertNotEqual(p.returncode,0)
+        self.assertIn('分组依据',p.stderr)
         wb.active['E1'] = '其他金额'
         wb.save(self.目录/'换列.xlsx')
         p = 复用('换列.xlsx','表头变化')
         self.assertNotEqual(p.returncode,0)
         self.assertIn('表头',p.stderr)
-        self.assertEqual(len(list((self.目录/'复用成果').iterdir())),3)
+        self.assertEqual(len(list((self.目录/'复用成果').iterdir())),2)
 
     def test_分录回读独立于写表预期(self):
         sys.path.insert(0,str(入口.parent))

@@ -243,12 +243,16 @@ def 配套归并(primary,detail):
     for k in dict.fromkeys([*groups,*accounts]):
         src=accounts[k]
         group=groups[k]
-        parents=[r for r in group if r.合计原文 or r.行类型=='科目汇总']
-        if not parents and len(group)==1 and not (group[0].维度原文 or group[0].辅助记录
+        parents=[r for r in group if r.合计原文 or r.科目级次 is not None]
+        if not parents and len(group)==1 and getattr(detail,"行规则",{}).get("单行科目") and not (group[0].占位原值 or group[0].维度项 or group[0].维度原文 or group[0].辅助记录
                 or any(any(v) for v in group[0].原列.values()) or group[0].仅展示):
             parents=group
         if len(parents)>1:
             raise 输入错误(f'{src.位置} 配套表有多个科目合计。')
+        if (len(group)==1 and not parents and not getattr(detail,'行规则',{}).get('全为明细') and
+                not (group[0].维度原文 or group[0].辅助记录 or group[0].占位原值 or group[0].维度项 or
+                     any(any(v) for v in group[0].原列.values()) or group[0].仅展示)):
+            raise 输入错误(f'{group[0].位置} 配套表单行缺少对象，须确认是科目还是明细。')
         parent=parents[0] if parents else src
         if parent.金额!=src.金额 or (parent.科目级次 is not None and src.科目级次 is not None
                                and parent.科目级次!=src.科目级次):
@@ -263,8 +267,10 @@ def 配套归并(primary,detail):
         for r in group:
             if r.名称.get(4) and src.名称.get(4) and 规范(r.名称[4])!=规范(src.名称[4]):
                 raise 输入错误(f'{r.位置} 与 {src.位置} 的科目名称不符。')
-        if children and tuple(map(sum,zip(*(r.金额 for r in children))))!=src.金额:
-            raise 输入错误(f'{children[0].位置} 明细与 {src.位置} 无法确认配套范围。')
+        from 核算关系 import 分组,求和
+        for label,parts in 分组(children,getattr(detail,'行规则',{}).get('分组')).items():
+            if 求和(parts)!=src.金额:
+                detail.警示.append((src.位置,'辅助未核平',label+'仅保留原行，不补差'))
         for r in children:
             r.行类型='辅助明细'
             r.科目级次=None
