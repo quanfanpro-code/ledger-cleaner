@@ -47,6 +47,21 @@ class 确认测试(unittest.TestCase):
         self.assertEqual(候选列(a),{'项目':('','公共'),'银行档案':('','甲行')})
         self.assertFalse(候选列(b) or 候选列(c))
 
+    def test_实值加占位须有带标的同序原文证据(self):
+        books=示例(['【人员：甲】【客户：空项】'],['【甲】【空项】','【甲】【未知】','【空项】【空项】'])
+        for b in books:
+            b.确认项['占位']='空项'
+            for r in b.行:
+                r.仅展示=()
+                读辅助(r,b.确认项)
+        groups=类.探查(books)
+        self.assertEqual(groups[0]['可核实'],1)
+        类.执行(books,类.确认(groups,['人员,客户'],[]))
+        a,b,c=books[1].行
+        self.assertEqual(a.位置类别,{'人员':'未标注辅助1','客户':'未标注辅助2'})
+        self.assertEqual(候选列(a),{'人员':('','甲')})
+        self.assertFalse(候选列(b) or 候选列(c))
+
     def test_同名多义与越界(self):
         for reason in [['【客户：甲】','【供应商：甲】'],[('【客户：甲】','乙','001','01')],
                        [('【客户：甲】','甲','001','12')],[('【客户：甲】','甲','002','01')],
@@ -96,7 +111,7 @@ class 确认测试(unittest.TestCase):
         plan=root/'版式.json'
         proof=root/'证据.json'
         run('--生成版式',plan,'--确认','序时账'+fields+'日期=D 凭证号=E 借方=F 贷方=G',
-            '余额表'+fields+'期初=D 借方=E 贷方=F 期末=G')
+            '余额表'+fields+'期初=D 借方=E 贷方=F 期末=G 空维度控制=是')
         run('--版式方案',plan,'--探查辅助',proof)
         self.assertEqual(json.loads(proof.read_text(encoding='utf-8-sig'))[0]['可核实'],2)
         run('--版式方案',plan,'--辅助证据',proof,'--确认类别','部门','--判断目录',root/'一','--输出目录',root/'首跑')

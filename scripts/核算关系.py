@@ -2,6 +2,7 @@
 from collections import defaultdict
 from dataclasses import replace
 from 读取账表 import 输入错误
+from 批量判断 import 自带候选
 
 
 def 求和(rows):
@@ -9,11 +10,13 @@ def 求和(rows):
 
 
 def 有对象(r):
+    if r.原始组合:
+        return bool(自带候选(r))
     return bool(r.仅展示 and any(a or b for _,a,b in r.仅展示) or
                 any(any(v) for v in r.维度项.values()) or
                 any(any(v) for v in r.原列.values()) or
                 r.辅助记录 and any(r.辅助记录[1:]) or
-                r.维度原文 and not r.占位原值)
+                r.维度原文 and not r.维度项 and not r.占位原值)
 
 
 def 分组(rows,rule):
@@ -55,8 +58,8 @@ def 识别分户余额(book,precision=2):
             totals={求和(group) for group in parts.values()}
             if len(totals)!=1:
                 raise 输入错误(f'{rows[0].位置} 各完整维度无法独立核平。')
-            main=replace(rows[0],金额=totals.pop(),维度原文='',维度项={},原列={},辅助记录=(),
-                         仅展示=(),占位原值=(),辅助指定=('','',''),来源位置=tuple(r.位置 for r in rows))
+            main=replace(rows[0],金额=totals.pop(),原始组合='',维度原文='',维度项={},原列={},辅助记录=(),
+                         仅展示=(),占位原值=(),辅助指定=('','',''),来源位置=())
             main.合成=True
             components=[]
             for group in parts.values():
@@ -77,7 +80,7 @@ def 识别分户余额(book,precision=2):
                 # 已确认该版式每组必有空维度控制行。候选还须与包含具名对象的完整分解逐项相等。
                 totals=求和(rows)
                 marked=[r for r in marked if tuple(2*v for v in r.金额)==totals]
-            if len(marked)>1 and not any(any(r.金额) for r in rows) and not any(r.合计原文 for r in rows):
+            if len(marked)>1 and not any(any(r.原始六列 or r.金额) for r in rows) and not any(r.合计原文 for r in rows):
                 if any(owner==org and child.startswith(code) and child!=code for owner,child in groups):
                     raise 输入错误(f'{rows[0].位置} 重复全零行可能是上级，请核实。')
                 for r in rows:

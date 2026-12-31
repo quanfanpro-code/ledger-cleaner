@@ -13,7 +13,7 @@ from openpyxl.utils.cell import get_column_letter
 
 from 读取账表 import (
     位置, 展开表头, 年度优先, 工作表部件, 日期, 有值, 标识, 规范, 表, 表头单位, 表头年度, 确认报表期间, 解析科目级次,
-    行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 分列数据, 余额方向, 核实分录日期, 会计年月, 累计标签, _列说明,
+    行, 读取布局, 输入错误, 金额, 文本, 字段, 币种表头, 分列数据, 余额方向, 按方向分列, 核实分录日期, 会计年月, 累计标签, _列说明,
     金额文字, 记下确认维度, 拆维度, 组合原文, 核对跨年发生额, 记录发生额, 期间跨年, 待查公式列, 分录年度,
 )
 
@@ -420,7 +420,7 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
             dim,aux_name = 未列明,未列明
         elif joined:
             row.维度原文 = joined
-            parsed = 拆维度(joined,pos)
+            parsed = 拆维度(joined,pos,占位=None)
             if is_aux or (len(parsed)==1 and not dim and (有值(aux_code) or (not is_journal and not 有值(value('级次'))))):
                 if len(parsed)!=1:
                     raise 输入错误(f'{pos} 独立辅助明细需逐项列明金额，不能把整行金额重复分给多个维度。')
@@ -463,6 +463,9 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
                 raise 输入错误(f'{pos} 会计月与分录期间不同，请确认所属期间。')
         else:
             row.借贷方向,row.金额 = 余额方向(value('方向'),signed,pos)
+            if '方向' in columns:
+                a,b,c,d=row.金额
+                row.原始六列=(*按方向分列(row.借贷方向,a),b,c,*按方向分列(row.借贷方向,d))
             leaf = 规范(value('末级'))
             if leaf and leaf not in ('是','否','1','0','true','false','yes','no','y','n'):
                 raise 输入错误(f'{pos} 无法识别是否明细科目。')
@@ -476,6 +479,9 @@ def 转换源表(path, title, rows, raw, formulas, merges, epoch, hit, precision
             row.年份 = period[:4] if period and period[:4] == period[8:12] else identifier('年')
             row.期间 = 文本(value('期间')) or 会计年月(identifier('月'),row.年份) or identifier('年')
         记下确认维度(row, layout or {}, identifier, value)
+        if layout and layout.get('占位'):
+            from 原件分户 import 读辅助
+            读辅助(row,{'占位':layout['占位']})
         if not is_journal and (发生额 or 期间跨年(period or period_hint)):
             记录发生额(发生额样本, row, code, row.金额, [cell.value for cell in cells], 发生额, pos, precision)
         result.append(row)
@@ -700,6 +706,7 @@ def 分组余额(book, extra):
                 if Counter(map(signature,overlap)) != Counter(map(signature,duplicate)):
                     raise 输入错误(f'{additional[0].位置} 与主表已带的辅助余额重叠且金额或对象不同，请确认使用哪份。')
                 for row in overlap:
+                    row.配套重复=True
                     记录(book,'重复的旧辅助行，采用配套表',controls[key],row)
                 details[key] = [row for row in details[key] if 规范(row.辅助记录[0]) not in affected]
             details[key].extend(additional)
@@ -854,7 +861,8 @@ def 整理余额(balance, extra, journal, journal_parts, rules, names, chosen, p
             _,code,name = item.辅助记录
             groups[(item.辅助记录[0],code,name,None if 有值(code) else str(item.位置))].append(item)
         for (_,code,name,_), group in groups.items():
-            output.append(replace(group[0],金额=汇总(group,4),行类型='辅助明细',辅助指定=(code,name,''),
+            six=tuple(map(sum,zip(*(r.原始六列 for r in group)))) if all(r.原始六列 for r in group) else None
+            output.append(replace(group[0],金额=汇总(group,4),原始六列=six,行类型='辅助明细',辅助指定=(code,name,''),
                                   来源位置=tuple(r.位置 for r in group)))
         difference = tuple(a-b for a,b in zip(base.金额,汇总(selected,4),strict=True))
         if any(difference):

@@ -80,6 +80,7 @@ class 直读(unittest.TestCase):
                  '列':dict(zip('公司 科目编码 科目名称 维度组合 期初方向 期初 借方 贷方 期末方向 期末'.split(),'ABCDEFGHIJ'))}
         layout = 清.载入版式(None,[path.name],{path.name:entry})[path.name]
         book = 读.读表(path,layout=layout)
+        book.行规则={'空维度控制':True,'单行科目':True}
         清.识别分户余额(book)
         return book
 
@@ -99,9 +100,12 @@ class 直读(unittest.TestCase):
 
     def test_伪页脚与合计差异(self):
         detail = ['甲','001','支出','【门店：西】','借',3,4,0,'借',7]
-        for bad in [['甲','001\\支出科目合计','','','借',3,5,0,'借',8],
+        failures=[['甲','001\\支出科目合计','','','借',3,5,0,'借',8],
                     ['【财务】','打印人：甲','打印日期：2025-06-20',None,None,None,22,None,None,'第1页，共1页'],
-                    ['甲','001','支出','','平',2,5,0,'借',7]]:
+                    ['甲','001','支出','','平',2,5,0,'借',7]]
+        book=self.余额(detail,failures[0])
+        self.assertEqual(book.警示[-1][1],'辅助未核平')
+        for bad in failures[1:]:
             with self.assertRaisesRegex(读.输入错误, '第[34]行'):
                 self.余额(detail,bad)
 
@@ -114,7 +118,7 @@ class 直读(unittest.TestCase):
 
     def test_同科目两条显式合计拒绝重复(self):
         row = ['甲','001\\支出科目合计','','','借',3,4,0,'借',7]
-        with self.assertRaisesRegex(读.输入错误,'第4行'):
+        with self.assertRaisesRegex(读.输入错误,'第3行.*2个有依据的控制行'):
             self.余额(row,row)
 
     def test_不能把有组合原文佐证的编码并入名称(self):
@@ -130,17 +134,18 @@ class 直读(unittest.TestCase):
 
     def test_表尾总计独立发现重复加总但不拿小计当全表(self):
         path = self.root/'版式.json'
-        def run(label):
+        def run(label,total=8):
             p = self.表(label+'.xlsx',['科目编号','科目名称','年初','借方','贷方','期末'],
-                     ['1','货币',0,8,8,0],['1.1','货币-库存',0,8,8,0],[None,label,0,8,8,0])
+                     ['1','货币',0,8,8,0],['1.1','货币-库存',0,8,8,0],[None,label,0,total,total,0])
             spec = '余额表|数据|1|科目编码=A 科目名称=B 期初=C 借方=D 贷方=E 期末=F 公司标识=甲 无辅助=是'
             plan = path.with_name(label+'.json')
             self.assertEqual(self.调用('--输入',p,'--生成版式',plan,'--确认',spec).returncode,0)
             return self.调用('--输入',p,'--版式方案',plan,'--判断目录',self.root/label,'--预检')
-        r = run('总计')
+        self.assertEqual(run('总计').returncode,0)
+        r = run('合计',16)
         self.assertIn('第4行',r.stderr)
         self.assertIn('借方发生额',r.stderr)
-        self.assertEqual(run('小计').returncode,0)
+        self.assertEqual(run('小计',16).returncode,0)
 
     def test_按独立列统计不把空白认作零(self):
         path = self.表('档案.xlsx',['编号','人员','单位','类别'],[1,'甲',None,0],[2,'乙','',3])
@@ -249,9 +254,11 @@ class 直读(unittest.TestCase):
                          {'分店':('','商场【新馆】'),'货号':('002','乙')})
 
     def test_合计和明细不平时保留定位(self):
-        with self.assertRaisesRegex(读.输入错误,'第4行'):
-            self.余额(['甲','001','支出','【门店：西】','借',3,4,0,'借',7],
+        book=self.余额(['甲','001','支出','【门店：西】','借',3,4,0,'借',7],
                     ['甲','001\\支出科目合计','','','借',3,5,0,'借',8])
+
+        self.assertEqual((book.警示[-1][0].行,book.警示[-1][1]),(4,'辅助未核平'))
+        self.assertEqual([r.金额[1] for r in book.行],[500,400])
 
     def test_独立复核逐行检查其他辅助即使主辅助不变(self):
         from 原件核验 import 对照

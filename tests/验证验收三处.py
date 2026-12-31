@@ -187,7 +187,8 @@ class 验收三处(unittest.TestCase):
                    '期初': 'E', '借方': 'F', '贷方': 'G', '期末': 'H'},
         }})
         rows = self.余额行(self.跑(source, plan))
-        self.assertEqual([row[10] for row in rows], [None, None, None])
+        # 未指定的附页不能作为第二级依据，纯数字前缀也不能单独证明父子关系。
+        self.assertEqual([row[10] for row in rows], [1, 1, None])
         self.assertEqual(rows[2][3], '甲供应商')
 
     def test_指定附页和列后才读取级次(self):

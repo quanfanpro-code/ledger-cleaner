@@ -100,6 +100,7 @@ class 成品(unittest.TestCase):
             self.建表('余额表',mode,common+amount+['级次'],[[*base,2],[*detail,None]])
         else:
             self.建表('余额表',mode,common+amount,[base,detail,[*subject,None,0,4,0,4,'借','202613']])
+            self.case.版式['余额表.xlsx']['行规则']={'空维度控制':True}
         self.导出()
 
     def test_两入口两类成品(self):
@@ -120,11 +121,12 @@ class 成品(unittest.TestCase):
                 header,*data = wb['账表说明'].values
                 self.assertEqual(header,('区块','键','值','备注'))
                 meta = {k:str(v) if v is not None else '' for block,k,v,_ in data if block=='元信息'}
-                self.assertEqual(meta,dict(协议版本='1',来源工具='ledger-cleaner',表类型=suffix,公司名称='示例公司',
+                self.assertRegex(meta.pop('生成批次'),r'^[0-9a-f]{32}$')
+                self.assertEqual(meta,dict(协议版本='2',币种='账簿本币',来源工具='ledger-cleaner',表类型=suffix,公司名称='示例公司',
                     公司编码='002',账簿名称='示例总账',年度='2026',起始期间='202612' if journal else '202613',
                     截止期间='2026AA' if journal else '202613',发生额口径='序时账逐笔' if journal else '本期发生',
                     含调整期='是',调整期范围='202613,2026AA' if journal else '202613',
-                    主辅判定='逐笔分录' if journal else '科目级次列',金额精度='4',主表工作表=title,
+                    主辅判定='逐笔分录' if journal else '行标识',金额精度='4',主表工作表=title,
                     原始辅助余额表='' if journal else '原始辅助余额'))
                 columns,*rows = wb[title].values
                 roles = ('日期 凭证类型 凭证号 摘要 科目编码 科目名称 借方金额 贷方金额 主辅助编码 主辅助名称 一级编码 一级科目 期间'
@@ -141,21 +143,29 @@ class 成品(unittest.TestCase):
                 else:
                     self.assertEqual(wb['原始辅助余额'].sheet_state,'hidden')
                     self.assertEqual(rows[1][2:4],('P1','装修'))
-                    self.assertEqual(rows[2][2:4],(None,None))
-                    self.assertEqual(rows[2][10:],(None,None,None))
-                    self.assertEqual([r[6] for r in rows],[10,6,4])
+                    scopes=list(wb['行口径'].values)[1:]
+                    if mode=='专用格式':
+                        self.assertEqual([r[6] for r in rows],[10,6])
+                        self.assertEqual(scopes[1][2],'部分')
+                        self.assertEqual(scopes[1][7],'[0,40000,0,40000]')
+                    else:
+                        self.assertEqual(rows[2][2:4],(None,None))
+                        self.assertEqual(rows[2][10:],(None,None,None))
+                        self.assertEqual([r[6] for r in rows],[10,6,4])
+                        self.assertEqual(scopes[1][2],'完整')
 
     def test_分户和无级次(self):
         self.建表('余额表','通用',['公司','科目编码','科目名称','期初','借方','贷方','期末','期间','维度组合'],[
             ['甲公司','002','自设科目',0,5,0,5,'年末调整','客户:A,甲'],
             ['乙公司','002','自设科目',0,4,0,4,'2025-10','部门:B,乙']])
+        self.case.版式['余额表.xlsx']['行规则']={'全为明细':True}
         self.导出()
         for name,expected,adjust,period in [('甲公司','客户','是','年末调整'),('乙公司','部门','否',None)]:
             path = next(self.case.输出.rglob('*_'+name+'_科目余额表.xlsx'))
             with closing(load_workbook(path,read_only=True)) as wb:
                 self.assertIn('账表说明',wb.sheetnames)
                 info = {(b,k):v for b,k,v,_ in wb['账表说明'].values}
-                for k,v in [('主辅判定','无级次列'),('公司编码',None),('公司名称',name),('含调整期',adjust),('调整期范围',period)]:
+                for k,v in [('主辅判定','行标识'),('公司编码',None),('公司名称',name),('含调整期',adjust),('调整期范围',period)]:
                     self.assertEqual(info['元信息',k],v)
                 self.assertEqual(info['科目主辅助','002'],expected)
 
@@ -227,7 +237,7 @@ class 成品(unittest.TestCase):
             with self.subTest('无效的主辅判定'),self.assertRaisesRegex(ValueError,'账表说明'):
                 对照(self.case.目录,plan,folder)
             wb['账表说明']['C14'] = '逐笔分录'
-            wb['账表说明']['D18'] = 99
+            wb['账表说明']['D20'] = 99
             wb.save(path)
             with self.subTest('错误列号'),self.assertRaisesRegex(ValueError,'账表说明'):
                 清.对比成果(folder,folder,None)

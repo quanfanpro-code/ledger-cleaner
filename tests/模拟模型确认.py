@@ -33,23 +33,25 @@ from 接入专用格式 import 打开源, 定位专用表头, 名称映射, 源�
 别名 = {key: labels | 名称映射.get('级次' if key == '科目级次' else key, set()) for key, labels in 名称映射.items()}
 
 
-def 追加方案(files, extra):
+def 追加方案(files, extra, 行规则=None):
     """测试调用正式入口时，替模型补一份方案。已经带方案、查看结构或旧参数时不补。"""
     extra = tuple(str(item) for item in extra)
     if any(flag in extra for flag in ('--版式方案', '--查看结构', '--表头别名', '--指定列')):
         return extra
-    plan = 写出(files)
+    plan = 写出(files,行规则)
     if plan is None:
         return extra
     return extra + ('--版式方案', plan)
 
 
-def 写出(files):
+def 写出(files,行规则=None):
     entries = {}
     for file in files:
         entry = 一份(Path(file))
         if entry is None:
             return None
+        if 行规则 and entry['类型']=='余额表' and entry.get('读取')!='专用格式':
+            entry['行规则']=行规则
         entries[Path(file).name] = entry
     handle = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False, encoding='utf-8')
     json.dump(entries, handle, ensure_ascii=False)

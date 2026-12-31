@@ -1,5 +1,6 @@
 """第 2 版交接表。只描述已经确认的本户成品。"""
 from collections import defaultdict
+import json
 from 读取账表 import 会计年月, 输入错误
 
 
@@ -64,7 +65,21 @@ def 分户选择(rules):
     return result
 
 
-def 生成(book,rows,columns,company,code,years,precision,details,choices,batch_id=None):
+def 本批币种(books):
+    # 相同主体及账簿在本批原件只出现一种明确币种时，补充到未列币种的配套表说明。
+    evidence=defaultdict(set)
+    ledgers=defaultdict(set)
+    for book in books:
+        for row in book.行:
+            co=row.编码[0]
+            ledgers[co].add(row.账簿名称 or book.账簿名称)
+            if row.币种:
+                evidence[co].add(row.币种)
+    return {co:next(iter(values)) for co,values in evidence.items()
+            if co and co!='本批账套' and len(values)==1 and len(ledgers[co])==1}
+
+
+def 生成(book,rows,columns,company,code,years,precision,details,choices,batch_id=None,batch_currency=None):
     kind = book.类别
     journal = kind=='序时账'
     ledgers = {r.账簿名称 for r in rows if r.账簿名称}
@@ -86,11 +101,54 @@ def 生成(book,rows,columns,company,code,years,precision,details,choices,batch_
                 含调整期=status,调整期范围=adjustments,
                 主辅判定='逐笔分录' if journal else '行标识',
                 金额精度=precision,主表工作表=kind,原始辅助余额表='原始辅助余额' if details else None,
-                币种=next(iter(currency)) if len(currency)==1 else '账簿本币',生成批次=batch_id or uuid.uuid4().hex)
+                币种=next(iter(currency)) if currency else batch_currency or '账簿本币',生成批次=batch_id or uuid.uuid4().hex)
     data = [('元信息',k,None if v=='' else v,None) for k,v in meta.items()]
     data.extend(列角色(kind,columns,book.已选发生额=='本期发生'))
     data.extend(choices)
     return data
+
+
+def 原貌(row):
+    result={}
+    mapping=getattr(row,'位置类别',{})
+    if mapping:
+        result['对应']={slot:label for label,slot in mapping.items()}
+    marks={}
+    for label,code,name in row.占位原值:
+        if not label or label=='辅助记录':
+            label=(row.辅助记录[0] if row.辅助记录 else '') or '未标明维度'
+        marks[label]=(code,name)
+    if marks:
+        result['占位']=marks
+    # 分户后为对齐表头补出的空格不能作为本行使用了该维度的证据。
+    blanks={k for pairs in (row.原列,row.维度项) for k,v in pairs.items()
+            if k not in ('辅助记录','合同编码') and k not in marks and not any(v)}
+    if blanks:
+        result['空列']=sorted(blanks)
+    return result
+
+
+def 追加原貌(data,origins):
+    for n,r in origins.items():
+        raw=原貌(r)
+        if raw:
+            data.append(('辅助原貌',str(n),r.编码[3],json.dumps(raw,ensure_ascii=False,separators=(',',':'))))
+
+
+def 核验原貌(value):
+    try:
+        raw=json.loads(value)
+    except (ValueError,TypeError):
+        raise 输入错误('辅助原貌无法读取。') from None
+    if not isinstance(raw,dict) or not raw or raw.keys()-{'对应','占位','空列'} or not all(raw.values()):
+        raise 输入错误('账表说明辅助原貌内容有误。')
+    mapping,marks,empty=raw.get('对应',{}),raw.get('占位',{}),raw.get('空列',[])
+    if (not isinstance(mapping,dict) or not isinstance(marks,dict) or not isinstance(empty,list)
+        or not all(isinstance(s,str) and s.strip() for s in [*mapping,*mapping.values(),*marks,*empty])
+        or len(set(mapping.values()))!=len(mapping) or len(set(empty))!=len(empty) or set(marks)&set(empty)
+        or any(not isinstance(v,list) or len(v)!=2 or not all(isinstance(s,str) for s in v)
+               or not any(v) for v in marks.values())):
+        raise 输入错误('辅助原貌中的对应、占位或空列不符合约定。')
 
 
 def 核验(wb,kind,columns,expected=None):
@@ -122,7 +180,26 @@ def 核验(wb,kind,columns,expected=None):
     if len(columns)<len(固定角色[kind]) or roles!=list(列角色(kind,columns,current)):
         raise 输入错误('账表说明列角色与主表不符。')
     last = ''
+    prior=1
+    targets={}
     for block,code,label,reason in data[count+len(columns):]:
-        if block!='科目主辅助' or not isinstance(code,str) or code<=last or not label or not reason:
+        if block=='辅助原貌':
+            if (not isinstance(code,str) or not code.isdecimal() or len(code)>7 or code.startswith('0')
+                    or int(code)<=prior or not isinstance(label,str) or not label):
+                raise 输入错误('账表说明辅助原貌行号无效、乱序或重复。')
+            prior=int(code)
+            核验原貌(reason)
+            if expected is None:
+                targets[prior]=label
+            continue
+        if prior!=1 or block!='科目主辅助' or not isinstance(code,str) or code<=last or not label or not reason:
             raise 输入错误('账表说明科目主辅助缺项、乱序或重复。')
         last = code
+    # 写出回读已经逐行比过主表和说明。单独验收时补核两者的对应关系。
+    if targets:
+        index=固定角色[kind].index('科目编码')
+        for n,values in enumerate(wb[kind].values,1):
+            if n in targets and (len(values)<=index or targets.pop(n)!=values[index]):
+                raise 输入错误(f'辅助原貌第{n}行科目与主表不符。')
+        if targets:
+            raise 输入错误('辅助原貌行号超出主表。')

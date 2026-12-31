@@ -22,7 +22,8 @@ def 候选列(row):
         for label,slot in row.位置类别.items():
             if label in result or slot not in local:
                 raise 输入错误(f'{row.位置} 辅助类别重叠或缺少原位置。')
-            result[label]=local[slot]
+            if any(local[slot]):
+                result[label]=local[slot]
     for label,_,_ in getattr(row,'占位原值',()):
         if label in result and not any(result[label]):
             del result[label]

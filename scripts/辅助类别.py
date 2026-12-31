@@ -95,7 +95,11 @@ def 探查(books):
             values=tuple(v for _,v in parts)
             hits=ref.get((tags,values),[])
             issues=[]
-            if not all(有效(v,balance.确认项) for v in values):
+            # 占位不能独立证明类别，同一范围有完整带标原文时才保留其位置。
+            mark=balance.确认项.get('占位')
+            witnessed=hits and mark and mark==journal.确认项.get('占位')
+            if (not any(有效(v,balance.确认项) for v in values) or
+                    not all(有效(v,balance.确认项) or (witnessed and v==mark) for v in values)):
                 issues.append('含占位或无效项')
             if not hits:
                 issues.append('无同期间完整原文组合')

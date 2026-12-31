@@ -24,10 +24,10 @@ class 分户(unittest.TestCase):
         book.save(path)
         return path
 
-    def 跑(self, *files, error=None):
+    def 跑(self, *files, error=None, 行规则=None):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from 模拟模型确认 import 追加方案
-        extra = 追加方案(files, ())
+        extra = 追加方案(files, (), 行规则)
         p = subprocess.run([sys.executable,str(入口),'--输入',*map(str,files),'--输出目录',str(self.目录),*extra],
                            capture_output=True,encoding='utf8')
         if error:
@@ -99,7 +99,7 @@ class 分户(unittest.TestCase):
 
     def test_集团金额对不上必须停止(self):
         b=self.余额([('','',22),('Z','白原',10)])
-        self.跑(b,error='公司')
+        self.跑(b,error='无法确认集团控制范围')
 
     def test_原表旁按年度和公司全称归档及重跑(self):
         company='溪岸技术服务有限公司'
@@ -214,7 +214,7 @@ class 分户(unittest.TestCase):
             ['公司名称','会计科目编码','会计科目名称','辅助维度组合','期初余额','本年累计贷方金额','本期借方','本年累计借方金额','期末余额'],
             ['潮生','1122','应收账款','客户：小港',4,1,1,5,8],
             ['潮生','1122','应收账款','',4,1,1,5,8]])
-        rows=self.读(self.跑(b)/'年度未注明_潮生_科目余额表.xlsx')
+        rows=self.读(self.跑(b,行规则={'空维度控制':True})/'年度未注明_潮生_科目余额表.xlsx')
         self.assertEqual([(r[3],r[4],r[6:9]) for r in rows],
                          [(None,4,(5,1,8)),('小港',4,(5,1,8))])
 

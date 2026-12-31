@@ -77,11 +77,11 @@ class 清洗行为(unittest.TestCase):
             sheet['D5'] = '=1+2'
         book.save(self.balance)
 
-    def run_skill(self, success=True, files=None, optional=()):
+    def run_skill(self, success=True, files=None, optional=(), 纯明细=False):
         files = files or [self.balance,self.journal]
         sys.path.insert(0, str(ROOT / 'tests'))
         from 模拟模型确认 import 追加方案
-        optional = 追加方案(files, optional)
+        optional = 追加方案(files, optional, {'全为明细':True,'仅末级':True} if 纯明细 else None)
         result = subprocess.run([sys.executable, str(SCRIPT), '--输入', *map(str,files),
                                  '--输出目录', str(self.output), *optional],
                                 capture_output=True, encoding='utf-8')
@@ -104,27 +104,29 @@ class 清洗行为(unittest.TestCase):
         return rows
 
     def test_合并表头重排负数和贷款匹配(self):
-        result = self.run_skill()
+        result = self.run_skill(纯明细=True)
         journal = self.load_rows(result, '序时账')
         balance = self.load_rows(result, '余额表')
         self.assertEqual(len(journal), 5)
         self.assertEqual(journal[0], ('日期','凭证类型','凭证号','摘要','科目编码','科目名称','借方金额','贷方金额',
                                       '辅助核算编码','辅助核算名称','一级编码','一级科目','期间'))
-        self.assertEqual(journal[3][-3:-1], ('1002','银行存款'))
+        self.assertEqual(journal[3][-3:-1], (None,None))  # 只有末级，不靠前四位补一级。
         self.assertEqual([r[8:10] for r in journal[1:3]], [('B01','示例银行'),('001','测试公司')])
         self.assertEqual(journal[1][2], '000001')
         self.assertEqual(journal[3][6:10], (-10,0,'00005','示例银行城东支行00001234'))
         self.assertEqual(journal[4][8:10], ('009', '示例项目'))
-        self.assertEqual(len(balance), 4)
-        self.assertEqual(balance[1][2:4], ('00005','示例银行城东支行00001234'))
+        self.assertEqual(len(balance), 8)
+        self.assertEqual([r[2:4] for r in balance[2:4]], [('00005','示例银行城东支行00001234')]*2)
         self.assertEqual(balance[0], ('科目编码','科目名称','辅助核算编码','辅助核算名称','期初余额(借方)','期初余额(贷方)',
                                       '累计发生额(借方)','累计发生额(贷方)','期末余额(借方)','期末余额(贷方)','科目级次'))
-        self.assertEqual(balance[1][4:], (60,None,-10,0,50,None,None))
-        self.assertEqual(balance[2][2:4], ('001','测试公司'))
+        self.assertEqual(balance[1][4:], (60,None,-10,0,50,None,0))
+        self.assertEqual([(r[4],r[6],r[8]) for r in balance[2:4]], [(100,-10,90),(-40,0,-40)])
+        self.assertEqual(balance[5][2:4], ('001','测试公司'))
+        self.assertEqual(balance[7][2:4], ('B01','示例银行'))
         self.assertTrue(list(result.glob('*_清洗核对.xlsx')))
 
     def test_期间列写出(self):
-        result = self.run_skill()
+        result = self.run_skill(纯明细=True)
         journal = self.load_rows(result, '序时账')
         self.assertEqual(journal[0][-1], '期间')
         self.assertEqual(journal[3][-1], '2025-01')
@@ -160,14 +162,14 @@ class 清洗行为(unittest.TestCase):
 
     def test_同一合同出现多个贷款行保持待核(self):
         self.make_journal(loan_conflict=True)
-        result = self.run_skill()
+        result = self.run_skill(纯明细=True)
         journal = self.load_rows(result, '序时账')
         self.assertEqual(journal[2][8:10],('001','测试公司'))
         pending = self.load_rows(result, '转换差异')
         self.assertEqual(pending[1:],[])
 
     def test_单表自动判断和未知金额单位保护(self):
-        result = self.run_skill(files=[self.balance])
+        result = self.run_skill(files=[self.balance],纯明细=True)
         self.assertTrue(list(result.glob('*_科目余额表.xlsx')))
         self.assertFalse(list(result.glob('*_序时账.xlsx')))
         self.output = self.work/'单位结果'
@@ -220,18 +222,20 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual(structure[0]['工作表'][0]['样例行'][2]['单元格']['B'],'编号')
         plan = self.work/'本次版式.json'
         plan.write_text(json.dumps({self.balance.name: {'类型':'余额表','工作表':'区间汇总','表头末行':3,
-            '公司标识':'001','辅助维度':['供应商'],'列':{'期末':'A','科目编码':'B','科目名称':'C','借方':'D','贷方':'E','期初':'F',
+            '公司标识':'001','辅助维度':['供应商'],'行规则':{'全为明细':True},'列':{'期末':'A','科目编码':'B','科目名称':'C','借方':'D','贷方':'E','期初':'F',
                               '供应商':'G','供应商编码':'H'}}},ensure_ascii=False),encoding='utf-8')
         result = self.run_skill(files=[self.balance],optional=('--版式方案',str(plan)))
         rows = self.load_rows(result,'余额表')
-        self.assertEqual(len(rows),3)
-        self.assertEqual(rows[1][2:4],('S01','甲供应商'))
-        self.assertEqual(rows[1][6:9],(120,20,100))
-        self.assertEqual(rows[2][2:4],(None,'甲供应商'))
+        self.assertEqual(len(rows),5)
+        self.assertEqual(rows[1][2:4],(None,None))
+        self.assertEqual(rows[1][6:9],(135,20,115))
+        self.assertEqual([r[2:4] for r in rows[2:]],[('S01','甲供应商')]*2+[(None,'甲供应商')])
+        self.assertEqual([r[6:9] for r in rows[2:]],[(50,10,40),(70,10,60),(15,0,15)])
         audit = self.load_rows(result,'读取与取数说明')
         self.assertIn(('余额表',self.balance.name,'区间汇总','科目编码','B','版式方案'),[r[:6] for r in audit])
         trace = self.load_rows(result,'余额表来源')
-        self.assertEqual([r[2] for r in trace[1:]],[4,5,6])
+        self.assertEqual([r[2] for r in trace[1:]],[None,4,5,6])
+        self.assertEqual([r[-1] for r in trace[1:]],[2,3,4,5])
 
     def test_无法确定公司范围时先确认(self):
         book = Workbook()
@@ -249,7 +253,7 @@ class 清洗行为(unittest.TestCase):
         sheet.append(('科目编码','科目名称','借方','贷方','期初余额','期末余额','银行账号','开户行'))
         sheet.append(('1002010101','银行存款-人民币',-10,0,100,90,'00001234','示例银行城东支行'))
         book.save(self.balance)
-        result = self.run_skill()
+        result = self.run_skill(纯明细=True)
         journal_rows = self.load_rows(result,'序时账来源')
         balance_rows = self.load_rows(result,'余额表来源')
         self.assertEqual(journal_rows[3][4:7],('001','1002010101','001.0.0.1002010101.00005.0.0.001.B01.0'))
@@ -357,7 +361,12 @@ class 清洗行为(unittest.TestCase):
         self.assertEqual([(row[0],row[-1]) for row in balance[1:4]],[('2202',1),('1002',1),('220201',2)])
         self.assertEqual(balance[1],('2202','应付账款',None,None,-25,None,0,100,-125,None,1))
         self.assertIn(('220201','应付账款-货款','0001','甲供应商',-5,None,0,60,-65,None,None), balance)
-        self.assertIn(('220201','应付账款-货款',None,None,-10,None,0,0,-10,None,None), balance)
+        self.assertEqual([r[2] for r in balance[4:]],['0001','0002'])
+        self.assertEqual(sum(r[4] for r in balance[4:])-balance[3][4],10)
+        from contextlib import closing
+        with closing(load_workbook(next(result.glob('*_科目余额表.xlsx')),read_only=True)) as wb:
+            scopes=list(wb['行口径'].values)
+            self.assertTrue(all(r[2]=='部分' and r[7]=='[-1000,0,0,-1000]' for r in scopes[4:]))
         audit = self.load_rows(result,'辅助匹配')
         self.assertTrue(any('采购部' in row for row in audit))
         self.assertTrue(any('甲供应商' in row and 60 in row for row in audit))
@@ -387,7 +396,7 @@ class 清洗行为(unittest.TestCase):
         book.save(path)
         result = self.run_skill(files=[path])
         rows = self.load_rows(result,'余额表')
-        self.assertEqual([(row[0],row[-1]) for row in rows[1:]],[('2202',None),('2202001',None),('2202001',None)])
+        self.assertEqual([(row[0],row[-1]) for row in rows[1:]],[('2202',1),('2202001',1),('2202001',None)])
         self.assertEqual(rows[3][3],'甲供应商')
         self.assertEqual([row[8] for row in rows[1:]],[-70,-70,-70])
 

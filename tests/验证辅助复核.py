@@ -42,6 +42,8 @@ class 辅助复核(unittest.TestCase):
 
 
     def test_错码跨维度漏取均停止交付(self):
+        import sys
+        sys.path.insert(0,str(fixtures.入口.parent))
         import 辅助复核 as 核
         rules={('甲','1'):('客户','维度:客户',{0:'客户'},'核对')}
         for actual in [('客户','2','甲'),('客户','1','乙'),('供应商','1','甲'),('','','')]:
@@ -65,7 +67,7 @@ class 清洗边界(unittest.TestCase):
         f.原表('余额表',[
             ['应收账款','1122','客户:C1,余额原名',300,0,0,300],
             ['应付账款','2202','供应商:C1,丙供应商',0,50,50,0]])
-        f.版式['余额表.xlsx']['会计期间'] = '2025-01~2025-01'
+        f.版式['余额表.xlsx'].update(会计期间='2025-01~2025-01',行规则={'全为明细':True})
         p = f.执行('--序时期间','2025-01~2025-01')
         self.assertEqual(p.returncode,0,p.stderr)
         rows = f.结果('序时账','序时账')[1:]
@@ -78,14 +80,15 @@ class 清洗边界(unittest.TestCase):
         self.assertIn(('C1','丁供应商'),[tuple(r[8:10]) for r in rows])
         self.assertIn((None,None),[tuple(r[8:10]) for r in rows])
         b_rows = f.结果('科目余额表','余额表')[1:]
-        self.assertEqual(len(b_rows),2)
-        self.assertEqual([r[0] for r in b_rows],['1122','2202'])
-        self.assertEqual([(r[6],r[7]) for r in b_rows],[(300,0),(0,50)])
+        self.assertEqual([r[0] for r in b_rows],['1122','1122','2202','2202'])
+        self.assertEqual([r[2:4] for r in b_rows],[(None,None),('C1','余额原名'),(None,None),('C1','丙供应商')])
+        self.assertEqual([(r[6],r[7]) for r in b_rows],[(300,0),(300,0),(0,50),(0,50)])
 
         wb = fixtures.load_workbook(next(f.输出.rglob('*_清洗核对.xlsx')), read_only=True)
         try:
             self.assertEqual(wb.sheetnames,['读取与取数说明','转换规则','清洗结果核对','转换差异',
-                                            '序时账来源','余额表来源'])
+                                            '发生额核对','序时账来源','余额表来源'])
+            self.assertEqual([r[-1] for r in list(wb['发生额核对'].values)[1:] if not r[2]],['金额不符','金额不符'])
             self.assertTrue(any(r[1]=='来源行数' and r[2:5]==(5,5,0)
                                 for r in wb['清洗结果核对'].values))
             self.assertEqual(list(wb['转换差异'].values)[1:],[])

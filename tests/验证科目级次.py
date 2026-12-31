@@ -31,7 +31,7 @@ def 倒挂行():
     ]
 
 def 正常行():
-    # 允许跳级：1002 级次 1 直接跳到 1002.01 级次 3；2202/2202.01 是常规 1→2。
+    # 跳级冲突示例。1002 级次 1 直接跳到 1002.01 级次 3；2202/2202.01 是常规 1→2。
     return [
         ['1001','库存现金','借','是',1,0,10,0,10],
         ['1002','银行存款','借','否',1,5,7,2,10],
@@ -133,12 +133,20 @@ class 科目级次(unittest.TestCase):
         self.断言拒绝(*self.跑([path],'--预检'))
         self.断言拒绝(*self.跑([path]))
 
-    def test_正确级次和跳级两种模式都放行(self):
-        path = self.写(正常行())
+    def test_正确级次放行且跳级冲突拒绝(self):
+        rows=正常行()
+        illegal=self.写(rows,name='层级冲突')
+        for options in [('--预检',),()]:
+            result,added=self.跑([illegal],*options)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('级次与直接上级矛盾',result.stderr)
+            self.assertFalse(added)
+        rows[2][4]=2
+        path = self.写(rows)
         self.跑通([path],'--预检')
         out = self.跑通([path])
         levels = {r[0]:r[10] for r in self.读(out,'余额表')}
-        self.assertEqual((levels['1002.01'],levels['2202.01']),(3,2))
+        self.assertEqual((levels['1002.01'],levels['2202.01']),(2,2))
         self.assertFalse(any('级次' in str(r) for r in self.读(out,'转换差异')))
 
     def test_纯数字前缀维持原级次(self):

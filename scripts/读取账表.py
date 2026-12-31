@@ -164,6 +164,7 @@ class 行:
     期间取自日期: bool = False
     仅展示: tuple = ()
     占位原值: tuple = ()
+    原始六列: tuple | None = None
 
     def 原辅助记录(self):
         dim,code,name = self.辅助记录
@@ -1197,6 +1198,11 @@ def 核实分录日期(rows, period):
                 raise 输入错误(f'{row.位置} 的分录期间 {actual} 不在注明的会计期间 {period} 内。')
 
 
+def 按方向分列(side, value):
+    # value 是借减贷后的带符号值。方向来自源列，原方向上的红字不换边。
+    return (0,-value) if side=='贷' else (value,0)
+
+
 def 余额方向(direction, amounts, pos):
     value = 规范(direction)
     if value in ('贷','贷方','c','cr','credit'):
@@ -1219,7 +1225,8 @@ def 合计科目(identity):
     return re.fullmatch(r'([^\\\s]+)\\(.+)科目合计',identity)
 
 
-def 拆维度(value, pos):
+def 拆维度(value, pos, 占位='~'):
+    # 探查时列出疑似占位。正式读表时先保留原文，再由版式确认的占位规则处理。
     result = {}
     bracket = value.startswith('【') and not re.match(r'^【[^【】：:]+】\s*[:：]',value)
     if bracket:
@@ -1247,13 +1254,11 @@ def 拆维度(value, pos):
         if len(pair)!=2 or not pair[0].strip():
             raise 输入错误(f'{pos} 辅助维度缺少名称或分隔符。')
         label, name = (s.strip() for s in pair)
-        if bracket and name=='~':
-            name = ''
         if not bracket and re.search(r'[,，/]\s*[^,，/:：]+[:：]',name):
             raise 输入错误(f'{pos} 辅助维度分隔不明确，请核实原文。')
         # 只拆解形如“对象编码,对象名称”的有序对，保留名称内部的标点。
         match = re.fullmatch(r'([A-Za-z0-9][A-Za-z0-9_.-]*)\s*[,，]\s*(.+)',name)
-        entry = match.groups() if match else ('',name)
+        entry = match.groups() if match else ('','' if bracket and name==占位 else name)
         if label in result and result[label]!=entry:
             raise 输入错误(f'{pos} 同一行的「{label}」出现不同对象。')
         result[label] = entry
@@ -1520,11 +1525,12 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
         amounts = tuple(amount(key) for key in amount_keys)
         if dual:
             opening, debit, credit, closing = amounts
-            opening = 余额方向(val('期初方向'),(opening,0,0,0),pos)[1][0]
-            closing = 余额方向(val('期末方向'),(0,0,0,closing),pos)[1][3]
-            amounts = opening,debit,credit,closing
+            first, opening = 余额方向(val('期初方向'),(opening,0,0,0),pos)
+            last, closing = 余额方向(val('期末方向'),(0,0,0,closing),pos)
+            amounts = opening[0],debit,credit,closing[3]
         if kind == '余额表' and '方向' in columns:
             side,signed = 余额方向(val('方向'),amounts,pos)
+            first=last=side
             amounts = (signed[0] if '期初' in columns else amounts[0],amounts[1],amounts[2],
                        signed[3] if '期末' in columns else amounts[3])
         if is_total:
@@ -1570,7 +1576,7 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
                                  and not 有值(identifier('公司编码')))
             row.维度原文 = 组合原文(val,pos)
             if not layout.get('辅助格式'):
-                row.维度项 = 拆维度(row.维度原文,pos)
+                row.维度项 = 拆维度(row.维度原文,pos,占位=None)
             if subtotal:
                 if row.维度原文:
                     raise 输入错误(f'{pos} 科目合计带辅助对象，无法确认行类型。')
@@ -1640,11 +1646,15 @@ def _读表(path, book, kind, forced, limit, extra, assigned, precision, layout,
         else:
             row.期间 = 文本(val('期间')) or 文本(val('年度'))
             row.年份 = period[:4] if period and period[:4] == period.split('~')[1][:4] else 文本(val('年度'))
-            if {'期初借方','期初贷方','期末借方','期末贷方'}<=columns.keys():
-                row.原始六列=tuple(amount(k) for k in ('期初借方','期初贷方','借方','贷方','期末借方','期末贷方'))
+            if dual or '方向' in columns or {'期初借方','期初贷方','期末借方','期末贷方'}<=columns.keys():
+                a,b,c,d=amounts
+                start=按方向分列(first,a) if '期初' in columns else (amount('期初借方'),amount('期初贷方'))
+                end_pair=按方向分列(last,d) if '期末' in columns else (amount('期末借方'),amount('期末贷方'))
+                row.原始六列=(*start,b,c,*end_pair)
             row.科目级次 = 解析科目级次(identifier('科目级次'),pos)
             if kind == '余额表' and not row.行类型 and row.科目级次 is not None:
                 row.行类型 = '科目汇总'
+        row.币种=文本(val('币种'))
         记下确认维度(row, layout, identifier, val)
         if info.确认项:
             分.读辅助(row,layout)

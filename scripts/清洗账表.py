@@ -1,6 +1,6 @@
 """把同类账户组合账表转换成借贷两列。"""
 import argparse
-from time import monotonic
+from time import monotonic, sleep
 from 批量判断 import (输入指纹, 规则明细, 写资料, 特征, 复用版式, 核查复用, 保存版式,
                   已验证方案, 行有效规则, 候选列, _有效对)
 from 辅助选择 import 选科目, 库
@@ -518,7 +518,9 @@ def 一级科目资料(books):
 def 归类无类型辅助(books):
     """原表只有辅助编码、名称而无类型时，按同公司同期间同科目序时账的唯一编码名称确定维度。"""
     journal = next((book for book in books if book.类别 == '序时账'), None)
-    if journal is None or not any(r.行类型=='待核辅助' for b in books if b.类别=='余额表' for r in b.行):
+    def 待核(r):
+        return r.行类型!='科目汇总' and r.辅助记录 and not r.辅助记录[0]
+    if journal is None or not any(待核(r) for b in books if b.类别=='余额表' for r in b.行):
         return
     # 按公司、科目、原编码和名称建立索引，避免同一科目多行待核时反复扫描全部金额行。
     index = defaultdict(list)
@@ -533,7 +535,7 @@ def 归类无类型辅助(books):
         if book.类别 != '余额表':
             continue
         for row in book.行:
-            if row.行类型 != '待核辅助' or not row.辅助记录:
+            if not 待核(row):
                 continue
             dim, code, name = row.辅助记录
             if 有值(dim) or not (有值(code) and 有值(name)):
@@ -549,7 +551,14 @@ def 归类无类型辅助(books):
                       index.get((row.编码[0],row.编码[3],规范(code),规范(name)),())
                       if start <= source_period <= end}
             if len(labels) == 1:
-                row.辅助记录 = (next(iter(labels)), code, name)
+                label=next(iter(labels))
+                if label in row.原列 or label in row.维度项:
+                    continue
+                if book.补充核对 is None:
+                    row.仅展示+=(('未标明维度',code,name),)
+                    row.位置类别={**getattr(row,'位置类别',{}),label:'未标明维度'}
+                else:
+                    row.辅助记录=(label,code,name)
                 row.行类型 = '辅助明细'
 
 
@@ -653,6 +662,8 @@ def 向量合计(rows, size):
 def 余额保留行(book, data, trace):
     keep = {number for number,values in enumerate(data,2)
             if any(values[col] for col in 金额列['余额表'])}
+    keep.update(t[-1] for r,t in zip(book.行,trace,strict=True)
+                if t[-1] and any(r.原始六列 or ()))
     if not keep or len(keep) == len(data):
         return keep
     scopes = {item[-1]:(item[4],item[5]) for item in trace}
@@ -675,7 +686,7 @@ def 区分科目与辅助(book,rules,choose):
     existing = {(r.编码[0],r.编码[3]) for r in book.行 if r.行类型 in ('辅助明细','未列明辅助项目')}
     expanded = []
     if book.源行数 is None:
-        book.源行数 = len(book.行)
+        book.源行数 = sum(not getattr(r,'合成',False) for r in book.行)
     for row in book.行:
         expanded.append(row)
         if row.行类型!='科目汇总':
@@ -683,7 +694,7 @@ def 区分科目与辅助(book,rules,choose):
         key = row.编码[0],row.编码[3]
         token,name,issue = choose(row)
         row.辅助指定 = ('','','')
-        if not row.末级 or key in existing or not any(row.金额):
+        if not row.末级 or key in existing or not any(row.原始六列 or row.金额):
             continue
         if issue and not (token or name):
             book.警示.append((row.位置,'未取得辅助对象',issue))
@@ -762,7 +773,9 @@ def 准备输出(books, rules, names, choose, roots, 取=None):
                 output_row = group_keys[key][0]
             trace_aux, trace_name = aux,aux_name
             trace_label = 本户(rules,(company,code))[0] if not 空分录 else None
-            trace.append((row.位置.文件,row.位置.页,row.位置.行,row.行号 or None,company,code,row.原始组合 or row.合计原文 or None,trace_label,
+            # 纯明细合成的科目没有单独源行，不能占用第一条明细的来源和核对记录。
+            source_line=None if getattr(row,'合成',False) else row.位置.行
+            trace.append((row.位置.文件,row.位置.页,source_line,row.行号 or None,company,code,row.原始组合 or row.合计原文 or None,trace_label,
                           trace_aux or None,trace_name,row.维度原文 or (json.dumps(row.占位原值,ensure_ascii=False) if row.占位原值 else None),output_row))
         if kind == '余额表':
             for (_,code),layer in balance_layers.items():
@@ -1134,13 +1147,156 @@ def 发布年度目录(stage,year):
     index = 1
     while True:
         target = stage.parent/(year if index==1 else f'{year}（{index}）')
-        try:
-            stage.rename(target)
-            return target
-        except OSError:
-            if not target.exists():
-                raise
-            index += 1
+        for attempt in range(4):
+            try:
+                stage.rename(target)
+                return target
+            except OSError as error:
+                if target.exists():
+                    index += 1
+                    break
+                if attempt==3 or getattr(error,'winerror',None) not in (5,32):
+                    raise
+                # 文件刚关闭时可能被其他程序短暂占用。
+                sleep(0.2*(attempt+1))
+
+
+def 核对发生额(books,取=原始维度):
+    """按同一主体和余额取数范围分别核借、贷。核对结果不改变原账。"""
+    ledger={b.类别:b for b in books}
+    members=defaultdict(lambda:defaultdict(list))
+    for b in books:
+        for r in b.行:
+            members[r.编码[0]][b.类别].append(r)
+    details=defaultdict(list)
+    if '余额表' in ledger:
+        b=ledger['余额表']
+        for r in b.原始余额行 or b.行:
+            if r.行类型!='科目汇总' and not getattr(r,'配套重复',False):
+                details[r.编码[0],r.编码[3]].append(r)
+
+    for company,rows in members.items():
+        def result(code='',dim='',name='',left=None,right=None,reason=''):
+            a,b=left or (None,None)
+            c,d=right or (None,None)
+            if not reason:
+                reason=('仅序时账' if left is None else '仅余额表' if right is None else
+                        '一致' if (a,b)==(c,d) else '金额不符')
+            if trial:
+                reason='试算，序时账未注明起止，完整性待核。'+reason
+            return (company,code,dim,name,a,c,b,d,None if None in (a,c) else a-c,
+                    None if None in (b,d) else b-d,span,reason)
+
+        span=''
+        trial=False
+        if not rows['余额表'] or not rows['序时账']:
+            yield result(reason='缺少余额表' if not rows['余额表'] else '缺少序时账')
+            continue
+        bal,journal=ledger['余额表'],ledger['序时账']
+        start,end,adjust,b_adj=账表说明.期间信息(bal,rows['余额表'],set())[1:]
+        first,last,j_adjust,j_adj=账表说明.期间信息(journal,rows['序时账'],set())[1:]
+        if (bal.年初累计 or bal.已选发生额=='年度累计') and end:
+            start=end[:4]+'01'
+        span=f'{start}至{end}'
+        if any(len({s for s in values if s})>1 for values in
+               ([bal.账簿名称,journal.账簿名称,*[r.账簿名称 for group in rows.values() for r in group]],
+                [r.币种 for group in rows.values() for r in group])):
+            yield result(reason='账簿或币种不同')
+            continue
+        if not bal.期间 or not start or not end or (journal.期间 and not first<=start<=end<=last):
+            yield result(reason='两表覆盖期间不足或未知')
+            continue
+        # 序时账可包含期后分录和期后调整，仅核本次余额覆盖范围。
+        included={p for p in j_adj.split(',') if start<=p<=end}
+        trial=not journal.期间
+        if adjust=='未知' or (j_adjust=='未知' and not trial) or '年末调整' in j_adj or set(filter(None,b_adj.split(',')))!=included:
+            yield result(reason='调整期间不同或未知')
+            continue
+        balances={r.编码[3]:r for r in rows['余额表'] if r.行类型=='科目汇总'}
+        entries=defaultdict(list)
+        for j in rows['序时账']:
+            p=行会计期间(j).replace('-','')
+            if p.endswith('年末调整') or len(p)!=6:
+                break
+            if start<=p<=end:
+                entries[j.编码[3]].append(j)
+        else:
+            if not entries:
+                yield result(reason='本次余额覆盖期间无分录')
+            for code in sorted(balances.keys() | entries.keys()):
+                control=balances.get(code)
+                lines=entries[code]
+                if control and not control.末级 and not lines:
+                    continue
+                ref=control.金额[1:3] if control else None
+                posted=向量合计((j.金额 for j in lines),2) if lines else None
+                reason='非末级直接记账，不能按汇总比较' if control and not control.末级 else ''
+                if ref==(0,0) and posted is None:
+                    reason='余额在账，本期无发生'
+                yield result(code,left=ref,right=posted,reason=reason)
+                if control and not control.末级:
+                    continue
+                aux=details[company,code]
+                if not aux and control and 取(control):
+                    aux=[control]
+                for dim,obj,a,c,status in 对象发生额(aux,lines,取,ref):
+                    yield result(code,dim,obj,a,c,status)
+            continue
+        yield result(reason='有分录归属期间无法确定')
+
+
+def 对象发生额(balances,entries,取,ref):
+    # 每个维度分别比较。平行明细不能跨维度相加，单笔分录的多对象金额不能由总额猜分。
+    def collect(rows,detail):
+        sums=defaultdict(lambda:defaultdict(lambda:[0,0]))
+        ambiguous=set()
+        by_group=defaultdict(set)
+        for r in rows:
+            names={slot:label for label,slot in getattr(r,'位置类别',{}).items()}
+            for dim,values in 取(r).items():
+                dim=names.get(dim,dim)
+                if not any(any(pair) for pair in values):
+                    continue
+                if detail:
+                    by_group[dim].add(getattr(r,'维度组','组合'))
+                if dim=='未标明维度' or dim.startswith('未标注辅助'):
+                    ambiguous.add(dim)
+                    continue
+                parts=[(c,n,amount) for label,c,n,amount in getattr(r,'配套证据',()) if label==dim]
+                if not parts or (len(values)==1 and (dim in r.原列 or dim in r.维度项)):
+                    if len(values)!=1:
+                        ambiguous.add(dim)
+                        continue
+                    parts=[(*values[0],r.金额[1:3] if detail else r.金额)]
+                for code,name,(debit,credit) in parts:
+                    key=('编码',code) if code else ('名称',name)
+                    pair=sums[dim][key]
+                    pair[0]+=debit
+                    pair[1]+=credit
+        ambiguous.update(d for d,g in by_group.items() if len(g)>1)
+        return sums,ambiguous
+    a,uncertain=collect(balances,True)
+    b,other=collect(entries,False)
+    for dim in sorted(a.keys()|b.keys()|uncertain|other):
+        left,right=a[dim],b[dim]
+        if dim in uncertain|other:
+            yield dim,'',None,None,'维度或分项归属未确定'
+            continue
+        keys=left.keys()|right.keys()
+        mixed=len({k[0] for k in keys})>1
+        partial=any(向量合计(group.values(),2)!=total for group,total in
+                    [(left,ref),(right,向量合计((j.金额 for j in entries),2))] if total is not None)
+        for key in sorted(keys):
+            status=''
+            if key not in right and left[key]==[0,0]:
+                status='余额在账，本期无发生'
+            elif not left or not right:
+                status='仅一表列示此维度'
+            elif mixed and (key[0]=='名称' or key not in left or key not in right):
+                status='编码缺失，无法唯一对照'
+            elif partial:
+                status='维度部分覆盖，单列核实'
+            yield dim,key[1],left.get(key),right.get(key),status
 
 
 def 写结果(args, books, supplements, rules, names, prepared, 取=None):
@@ -1160,6 +1316,7 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
         company_names = {}
         company_codes = set()
         batch_id=uuid.uuid4().hex
+        currencies=账表说明.本批币种([*books,*supplements.values()])
         choices = 账表说明.分户选择(rules)
         for book in books:
             for row in book.行:
@@ -1234,17 +1391,21 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
                     sheets.append(('原始辅助余额',原始余额表头,details[code],range(5,9),
                                    [18,32,18,18,38,19,19,19,19,36,20,12]))
                 说明 = 账表说明.生成(source,members[code],columns,company_names.get(code),
-                               code if code in company_codes else None,years[kind,code],precision,details[code],choices[code],batch_id)
+                               code if code in company_codes else None,years[kind,code],precision,details[code],choices[code],batch_id,currencies.get(code))
                 sheets.append(('账表说明',账表说明.表头,说明,(),[14,24,26,20]))
                 if kind=='余额表':
                     origins={order[code][item[-1]]:r for r,item in zip(source.行,traces[kind])
                              if item[-1] in order[code] and r.编码[0]==code}
+                    账表说明.追加原貌(说明,origins)
                     成品身份.追加(sheets,origins)
+                else:
+                    账表说明.追加原貌(说明,dict(enumerate(members[code],2)))
                 任务.append((target, sheets))
                 verify.append((target,kind,rows,source,code,columns,details[code],说明))
                 counts[code][kind] = len(rows)
             # 结果表行号跟着分户文件重新编号，核对表仍指得回原表。
             traces[kind] = [(*item[:-1],order[item[4]][item[-1]]) if item[-1] else item for item in traces[kind]]
+        occurrence=list(核对发生额(books,取))
         释放 = getattr(取,'释放',None)
         if 释放 is not None:
             释放()
@@ -1285,7 +1446,7 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
             if kind not in traces:
                 continue
             trace = traces[kind]
-            represented = {t[2] for t in trace if t[0]==b.文件 and t[1]==b.页}
+            represented = {t[2] for t in trace if t[0]==b.文件 and t[1]==b.页 and t[2] is not None}
             linked = {(t[4],t[-1]) for t in trace if t[-1]}
             # 专用配套表可能在匹配时展开或归并，原始行归属另在辅助匹配中记录。
             if b.补充核对 is None and len(represented)!=n:
@@ -1304,6 +1465,9 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
              list(规则明细(rules,names)),(),[18,48,29,60,32]),
             ('清洗结果核对',['范围','项目','原表或来源','清洗结果','差额','核对口径'],audit_checks,(2,3,4),[13,21,22,22,18,49]),
             ('转换差异',['表种','位置','科目编码','转换问题'],warnings,(),[14,51,18,60]),
+            ('发生额核对',['主体','科目编码','维度','对象编码或名称','余额表借方','序时账借方',
+                '余额表贷方','序时账贷方','借方差额','贷方差额','覆盖期间','核对结论'],
+             occurrence,range(4,10),[24,16,24,42,20,20,20,20,20,20,20,36]),
         ]
         native_audit = [item for book in books for item in (book.补充核对 or [])]
         if native_audit:
@@ -1338,6 +1502,10 @@ def 写结果(args, books, supplements, rules, names, prepared, 取=None):
                 if (values[:2]!=expected_row[:2] or any(
                         round(values[i]*(10**precision))!=expected_row[i] for i in (2,3,4))):
                     raise 输入错误(f'{expected_row[0]} {expected_row[1]} 核对数回读不一致。')
+            for got,want in zip(audit['发生额核对'].iter_rows(min_row=2,values_only=True),occurrence,strict=True):
+                if tuple((round(v*10**precision) if 4<=n<10 and v is not None else (v if 4<=n<10 else v or ''))
+                         for n,v in enumerate(got))!=want:
+                    raise 输入错误('发生额核对结果回读不一致。')
             read_rows = list(audit['读取与取数说明'].values)
             if not read_rows or tuple(read_rows[0][-3:]) != ('公司/期间', '期初形态', '判别依据'):
                 raise 输入错误('读取与取数说明表头复核失败。')

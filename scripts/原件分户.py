@@ -43,7 +43,8 @@ def 检查(name, plan):
         raise 输入错误(f'{name} 一级路径须指定已核实的一级编码位数。')
     if {'账簿累计','上级汇总','科目合计'} & plan.keys() and kind not in ('余额表',配套):
         raise 输入错误(f'{name} 汇总标志仅用于余额。')
-    if (参数 & plan.keys() or '日' in fields or kind==配套) and (plan.get('读取')=='专用格式' or '组合' in fields):
+    limited=参数-{'占位'} if plan.get('读取')=='专用格式' else 参数
+    if (limited & plan.keys() or '日' in fields or kind==配套) and (plan.get('读取')=='专用格式' or '组合' in fields):
         raise 输入错误(f'{name} 分列原件确认项不可用于其他读取方式。')
 
 
@@ -130,28 +131,29 @@ def 读辅助(row,plan):
                     row.仅展示+=((f'未标注辅助{i}','',name),)
                     continue
             label,name=label.strip(),name.strip()
-            if (not label or not name or label in found or label in row.原列 or
+            if (not label or label in found or label in row.原列 or
                     re.fullmatch('未标注辅助[0-9]+',label) or label in ('合同编码','辅助记录')):
-                raise 输入错误(f'{row.位置} 辅助组为空、重复或与已有列冲突 {part}。')
+                raise 输入错误(f'{row.位置} 辅助组名为空、重复或与已有列冲突 {part}。')
             found[label]=('',name)
         row.维度项=found
     mark=plan.get('占位')
     if not mark:
         return
-    def clean(pair):
+    def clean(label,pair):
+        row.占位原值+=((label,*(x if x==mark else '' for x in pair)),)
         return tuple('' if x==mark else x for x in pair)
+    if row.仅展示:
+        row.仅展示=tuple((k,*clean(k,(c,n))) if mark in (c,n) else (k,c,n) for k,c,n in row.仅展示)
     for pairs in (row.原列,row.维度项):
         for label,pair in pairs.items():
             if mark in pair:
-                row.占位原值+=((label,*pair),)
-                pairs[label]=clean(pair)
+                pairs[label]=clean(label,pair)
                 if not any(pairs[label]) and label!='辅助记录':
                     row.仅展示+=((label,'',''),)
     if row.辅助记录:
         label,*pair=row.辅助记录
         if mark in pair:
-            row.占位原值+=((label,*pair),)
-            row.辅助记录=(label,*clean(pair))
+            row.辅助记录=(label,*clean(label,pair))
 
 
 def 维度顺序(d):
@@ -260,6 +262,7 @@ def 配套归并(primary,detail):
         if parent is not src:
             parent.来源位置=(parent.位置,src.位置)
         parent.金额=src.金额
+        parent.原始六列=src.原始六列 or parent.原始六列
         parent.科目级次=src.科目级次 if src.科目级次 is not None else parent.科目级次
         parent.行类型='科目汇总'
         result.append(parent)

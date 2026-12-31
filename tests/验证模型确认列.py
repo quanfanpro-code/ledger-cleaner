@@ -121,16 +121,17 @@ class 模型确认列(unittest.TestCase):
             ['甲公司.0.0.9999.0.0.0.西柜.0.0', '1001', '库存现金', 4, 1, 10, 13, '甲公司', '东柜'],
         ])
         plan = self.写方案('独立优先.xlsx', {
-            '类型': '余额表', '工作表': '明细', '表头末行': 1, '辅助维度': ['部门'],
+            '类型': '余额表', '工作表': '明细', '表头末行': 1, '辅助维度': ['部门'], '行规则': {'全为明细': True},
             '列': {'科目编码': 'B', '科目名称': 'C', '借方': 'D', '贷方': 'E',
                    '期初': 'F', '期末': 'G', '公司': 'H', '部门': 'I'},
         })
         rows = self.结果行(self.跑(source, '--版式方案', str(plan)), '余额表')
         self.assertEqual(rows[0][0], '1001')
         self.assertEqual(rows[0][6:8], (4, 1))
-        self.assertEqual(rows[0][3], '东柜')
-        self.assertNotIn('西柜', ''.join(str(cell) for cell in rows[0]))
-        self.assertNotIn('9999', ''.join(str(cell) for cell in rows[0]))
+        self.assertEqual([row[3] for row in rows], [None,'东柜'])
+        self.assertEqual(rows[1][6:8], (4,1))
+        self.assertNotIn('西柜', str(rows))
+        self.assertNotIn('9999', str(rows))
 
     def test_只确认拼接列时按拼接列读取(self):
         source = self.写表('只用拼接.xlsx', [
